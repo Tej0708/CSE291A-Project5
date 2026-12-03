@@ -76,6 +76,22 @@ baseline, all under the same one-effective-mutation-per-run fault model:
 - **`full_restart`** — restart the workflow after a fault is detected.
 - **`always_verify`** — validate intermediate outputs before downstream use.
 
+Phase 2 provides an independent, opt-in runner with `unprotected`,
+`full_restart`, `state_machine`, `selective_recovery`, and
+`state_machine_recovery` policies. It journals per-issue transitions and
+artifact dependencies; selective recovery invalidates the notified artifact
+and descendants while retaining independent issue checkpoints. The controller
+requires QA for verification and independently sourced contradictory evidence
+for reopening a verified issue. The experiment supplies fault identity after
+one downstream stage when possible; this is an oracle notification, not fault
+detection. All policies use the same notification and dispatch budgets.
+
+The final checks compare records and documents with simulated sources and check
+the dependency graph. They do **not** establish semantic answer correctness:
+answer quality and recovery success remain `UNREVIEWED` until independently
+assessed. Classification gaps, unavailable scenario records, exhausted
+budgets, and failed runs are retained rather than treated as successes.
+
 ## Experiments we ran
 
 All experiments are **offline / scripted by default**; live model execution is
@@ -89,6 +105,8 @@ opt-in and gated behind explicit flags and manifest verification.
 | **Formal QA-corruption study** | [run_formal_experiment.py](run_formal_experiment.py) | Frozen 40-run paired experiment (20 clean + 20 `qa_first_missing_once_v1`), with a dedicated observer, manifest hashes, and offline metric/quality evaluation. |
 | **Recovery smoke pilot** | [run_recovery_smoke_pilot.py](run_recovery_smoke_pilot.py) | Bounded 12-run smoke test (BASE-0004 × 4 conditions × 3 policies) exercising the recovery runner with budget/USD gates. |
 | **Phase 1 full experiment** | [workflow2_phase1.py](workflow2_phase1.py) + [phase1_metrics.py](phase1_metrics.py) | Full applicability → prepare → execute → analyze pipeline across all scenarios and policies; evidence-only metric reduction. |
+| **Phase 2 development comparison** | [workflow2_phase2.py](workflow2_phase2.py) | Offline five-policy comparison on the development split with individual traces and structural measurements. |
+| **Phase 1 / Phase 2 comparison** | [workflow2_comparison.py](workflow2_comparison.py) | Frozen, paired schedules covering historical Phase 1 and oracle-aware Phase 2 policies, with optional model calls and human review. |
 
 Results are written to timestamped directories under [results/](results/). The
 formal-experiment contracts (logging schema, metrics, and quality rules) are
@@ -152,6 +170,67 @@ is authorized. Editing any frozen file intentionally makes `verify` fail.
 .venv/bin/python workflow2_phase1.py execute  --manifest results/phase1_manifest.json --output results/workflow2_phase1_$(date +%Y%m%d_%H%M%S)
 .venv/bin/python workflow2_phase1.py analyze  --run-dir <run-dir> --output <run-dir>/analysis.json
 ```
+
+### Phase 2 development comparison
+
+Run from this directory; the output directory must not already exist. Only
+development cases are accepted. Repetitions use the deterministic backend and
+therefore do not measure model variance.
+
+```sh
+../.venv/bin/python workflow2_phase2.py --output results/phase2_dev --repetitions 2
+../.venv/bin/python workflow2_phase2.py --analyze results/phase2_dev --output results/phase2_review
+# Complete the review template, then analyze again into a new directory:
+../.venv/bin/python workflow2_phase2.py --analyze results/phase2_dev \
+  --reviews results/phase2_review/review_template.csv --output results/phase2_reviewed
+../.venv/bin/python -m unittest test_phase2 -q
+```
+
+For programmatic use, `csa_workflow.phase2.run_phase2_case` accepts all five
+Phase 2 policies and an optional model client and `RunBudget`.
+`run_recovery_case` also accepts the three new policy names; its original
+`unprotected` and `full_restart` modes remain the Phase 1 implementation.
+The offline comparison must be used for matched Phase 2 baselines.
+
+### Paired Phase 1 / Phase 2 comparison
+
+The comparison preserves the three historical Phase 1 policies and separately
+runs all five Phase 2 policies. Both groups use the same cases, configured
+fault schedules, model settings and per-run dispatch budgets. Historical Phase
+1 policies use their original detection; Phase 2 uses the delayed fault oracle
+and a different orchestrator. Cross-group results therefore **do not** isolate
+the recovery method or match notification conditions. Runtime activation may
+also differ; check each pair before interpreting it.
+
+Run from this directory. Preparation is offline; execution of an `openai`
+manifest makes provider calls only when explicitly invoked. The HTTPS endpoint
+and positive project-wide request cap are required. No USD estimate is made
+without a verified `--pricing-config`; the existing conservative USD gate
+applies when one is supplied.
+
+```sh
+# Offline development smoke test:
+../.venv/bin/python workflow2_comparison.py prepare --backend rule \
+  --base-case BASE-0011 --output results/comparison_manifest.json
+../.venv/bin/python workflow2_comparison.py execute \
+  --manifest results/comparison_manifest.json --output results/comparison_run
+../.venv/bin/python workflow2_comparison.py analyze \
+  --run-dir results/comparison_run --output results/comparison_analysis
+
+# Explicit model-backed manifest (use an approved endpoint and model):
+../.venv/bin/python workflow2_comparison.py prepare --backend openai \
+  --model "$OPENAI_MODEL" --base-url "$OPENAI_BASE_URL" --request-limit 100 \
+  --repetitions 2 --output results/comparison_model_manifest.json
+```
+
+The model-backed manifest is executed with the same `execute` command. Use
+`--split test --allow-heldout` only after development testing. Runs preserve
+failed and partial slots; execution stops on provider, budget or logging
+errors and never automatically resumes or replays a run. Analysis exports
+`review_template.csv`; complete it using
+[BASELINE_EVALUATION_RULES.md](BASELINE_EVALUATION_RULES.md), then run `analyze`
+again with `--reviews` and a new output directory. Unreviewed answers do not
+count as successful recoveries.
 
 ### Tests
 

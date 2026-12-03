@@ -423,4 +423,7 @@ class RecoveryRunner:
 
 
 def run_recovery_case(case, *, mode='unprotected', llm=None, budget=None):
+    if mode in ('state_machine', 'selective_recovery', 'state_machine_recovery'):
+        from .phase2 import run_phase2_case
+        return run_phase2_case(case, mode=mode, llm=llm, budget=budget)
     return RecoveryRunner(case, mode, llm, budget).run()
