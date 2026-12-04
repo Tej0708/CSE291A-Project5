@@ -126,7 +126,8 @@ def propagation(result, dataset):
 
 def discarded_calls(results, method):
     """Failed, rejected, or superseded calls; exposure alone does not mean wasted work."""
-    if method not in ('unprotected', 'full_restart', 'always_verify') or not results:
+    phase2_modes = {'state_machine', 'selective_recovery', 'state_machine_selective_recovery'}
+    if method not in {'unprotected', 'full_restart', 'always_verify'} | phase2_modes or not results:
         raise ValueError('A supported method and at least one run are required')
     discarded, stage_calls = {}, {}
     for index, result in enumerate(results):
@@ -144,6 +145,23 @@ def discarded_calls(results, method):
                     owners[row['data']['artifact']['artifact_id']] = prior[0]
             if row['event_type'] == 'verification_completed' and row['data'].get('passed') is False:
                 rejected.update(owners[key] for key in row['parent_ids'] if key in owners)
+        for row in records:
+            if method in phase2_modes and row['event_type'] == 'artifacts_invalidated':
+                invalid_ids = row['data']['invalidated_artifact_ids']
+                if any(key not in owners for key in invalid_ids):
+                    raise ValueError('Invalidated artifact has no recorded model-call owner')
+                rejected.update(owners[key] for key in invalid_ids)
+            elif row['event_type'] == 'fault_injected':
+                schedule = row['data']['schedule']
+                # Artifact injection can interrupt *after* inference succeeds,
+                # before the artifact becomes active. Apply the same accounting
+                # to all policies, including baselines without a subsequent retry.
+                if (schedule['surface'] == 'artifact'
+                        and schedule['fault_type'] in {'timeout', 'malformed_json'}):
+                    source_calls = {owners[key] for key in row['parent_ids'] if key in owners}
+                    if len(source_calls) != 1:
+                        raise ValueError('Interrupted artifact has no unique model-call owner')
+                    rejected.update(source_calls)
         if method == 'always_verify':
             last = {}
             for row in calls:

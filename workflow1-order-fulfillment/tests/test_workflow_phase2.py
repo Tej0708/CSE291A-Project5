@@ -53,6 +53,9 @@ def normalize(result):
     for record in records:
         if record['event_type'] == 'action_audited':
             record['data'].pop('action_index', None)  # New resume metadata.
+        if record['event_type'] == 'workflow_completed':
+            record['data'].pop('retention_tracking_ms', None)
+            record['data'].pop('execution_pass_count', None)
     output = asdict(result)
     output.pop('log_path')
     output.pop('attempts')  # The reference is the original single attempt.

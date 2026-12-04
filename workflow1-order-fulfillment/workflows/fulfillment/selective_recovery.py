@@ -149,6 +149,8 @@ def recover_known_fault(runner, fault_event_id):
     """Invalidate dependent outputs, restore state and perform one recovery pass."""
     started = time.perf_counter()
     records = read_trace(runner.logger.path)
+    trace_read_ms = (time.perf_counter() - started) * 1000
+    dependency_started = time.perf_counter()
     edges = trace_graph(records)
     if not any(row['event_id'] == fault_event_id and row['event_type'] == 'fault_injected'
                for row in records):
@@ -158,6 +160,7 @@ def recover_known_fault(runner, fault_event_id):
                                          and runner.order_event_id not in edges):
         raise RecoveryStateError('Active results are missing from the dependency graph')
     affected = downstream_closure(edges, {fault_event_id})
+    dependency_ms = (time.perf_counter() - dependency_started) * 1000
     # Only active versions can be reused. Historical overwritten artifacts stay
     # in the trace for accounting, not as candidates for regeneration.
     invalid = {stage: artifact.artifact_id for stage, artifact in runner.active_artifacts.items()
@@ -165,6 +168,7 @@ def recover_known_fault(runner, fault_event_id):
     retained = {stage: artifact.artifact_id for stage, artifact in runner.active_artifacts.items()
                 if stage not in invalid}
     executor_invalid = runner.agents.executor.name in invalid
+    checkpoint_started = time.perf_counter()
     checkpoint = select_action_checkpoint(runner, records, affected,
                                           executor_invalid=executor_invalid)
     invalidate_context = runner.order_event_id in affected
@@ -191,6 +195,7 @@ def recover_known_fault(runner, fault_event_id):
             'executor_id': checkpoint.executor_id,
             'last_write_event_id': checkpoint.last_write_event_id,
         }
+    checkpoint_ms = (time.perf_counter() - checkpoint_started) * 1000
     for stage in invalid:
         del runner.active_artifacts[stage]
     if invalidate_context:
@@ -206,6 +211,8 @@ def recover_known_fault(runner, fault_event_id):
                           parent_ids=[checkpoint.checkpoint_event_id, fault_event_id])
     runner.logger.log('recovery_bookkeeping_completed', data={
         'latency_ms': (time.perf_counter() - started) * 1000,
+        'trace_read_ms': trace_read_ms, 'dependency_ms': dependency_ms,
+        'checkpoint_ms': checkpoint_ms,
     })
     runner.execute_pass()
 

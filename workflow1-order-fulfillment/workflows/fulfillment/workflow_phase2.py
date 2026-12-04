@@ -55,6 +55,7 @@ class Phase2Runner:
                                       budget=self.budget)
         self.active_artifacts: dict[str, AgentArtifact] = {}
         self.stage_attempts: dict[str, int] = {}
+        self.retention_tracking_ms = 0.0
         self.order_context = self.order_event_id = None
         self.action_cursor = 0
         self.action_executor_id: str | None = None
@@ -76,12 +77,20 @@ class Phase2Runner:
 
     def ensure_order_context(self):
         self._ensure_open()
-        if self.order_event_id is None:
-            self.order_context, self.order_event_id = self.tools.get_order_context(self.task_id)
+        started = perf_counter()
+        missing = self.order_event_id is None
+        self.retention_tracking_ms += (perf_counter() - started) * 1000
+        if missing:
+            context, event_id = self.tools.get_order_context(self.task_id)
+            started = perf_counter()
+            self.order_context, self.order_event_id = context, event_id
+            self.retention_tracking_ms += (perf_counter() - started) * 1000
 
     def resolve_stage(self, agent, factory):
         self._ensure_open()
+        started = perf_counter()
         existing = self.active_artifacts.get(agent.name)
+        self.retention_tracking_ms += (perf_counter() - started) * 1000
         if existing is not None:
             self.logger.log('artifact_reused', stage=agent.name,
                             data={'artifact_id': existing.artifact_id},
@@ -97,7 +106,9 @@ class Phase2Runner:
         artifact = agent.run(payload=payload, logger=self.logger, sources=sources)
         # Cache the actual exposed output, not the pre-injection value.
         artifact = self.injector.artifact(artifact, self.logger)
+        started = perf_counter()
         self.active_artifacts[agent.name] = artifact
+        self.retention_tracking_ms += (perf_counter() - started) * 1000
         return artifact
 
     def _read_factory(self, tool):
@@ -240,6 +251,8 @@ class Phase2Runner:
             'stage_checks': {name: asdict(value) for name, value in stage_checks.items()},
             'failed_stage': self.failed_stage, 'error_type': self.error_type, 'error': self.error,
             'fault_applied': self.injector.applied, 'final_state': self.state.snapshot(),
+            'execution_pass_count': self._passes,
+            'retention_tracking_ms': self.retention_tracking_ms,
         }, parent_ids=[artifact.artifact_id for artifact in artifacts])
         self._finished = True
         return WorkflowResult(

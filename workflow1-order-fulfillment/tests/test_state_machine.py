@@ -54,6 +54,9 @@ def normalize_trace(rows):
         row.pop('timestamp')
         row.pop('elapsed_ms')
         row['data'].pop('latency_ms', None)
+        if row['event_type'] == 'workflow_completed':
+            row['data'].pop('retention_tracking_ms', None)
+            row['data'].pop('execution_pass_count', None)
         if row['event_type'] == 'workflow_started':
             row['data'].pop('mode')
         if row['event_type'] == 'action_audited':

@@ -56,7 +56,15 @@ def _timing(records):
     for record, offset in zip(records, offsets):
         kind = record['event_type']
         key = (kind.split('_')[0], record['stage'])
-        if kind in ('stage_retry', 'tool_retry'):
+        if kind == 'recovery_started':
+            if ('recovery', None) in pending:
+                raise ValueError('Overlapping selective recovery intervals')
+            pending[('recovery', None)] = offset
+        elif kind == 'recovery_finished':
+            if ('recovery', None) not in pending:
+                raise ValueError('Recovery completion without start')
+            spans.append((pending.pop(('recovery', None)), offset))
+        elif kind in ('stage_retry', 'tool_retry'):
             pending.setdefault(key, offset)
         elif kind in ('stage_repaired', 'tool_repaired') and key in pending:
             spans.append((pending.pop(key), offset))
