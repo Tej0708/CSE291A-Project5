@@ -1,25 +1,10 @@
 """Trace-based exposure and observed errors are reported separately."""
+from core.dependencies import downstream_closure, trace_graph
 from core.trace import read_trace
 from experiments.metrics import MODEL_TERMINALS, TOOL_TERMINALS, pair_calls
 
 from workflows.fulfillment.state import FulfillmentState
 from workflows.fulfillment.validation import differences, reference_artifacts
-
-
-def trace_graph(records):
-    """Reject broken evidence instead of treating missing edges as no propagation."""
-    edges = {}
-    for record in records:
-        event_id, parents = record['event_id'], set(record.get('parent_ids', []))
-        if event_id in edges or not parents <= edges.keys():
-            raise ValueError('Duplicate event or unresolved/forward trace parent')
-        edges[event_id] = parents
-        artifact = record['data'].get('artifact')
-        if artifact:
-            if artifact['artifact_id'] in edges or not {s['source_id'] for s in artifact['sources']} <= edges.keys():
-                raise ValueError('Duplicate artifact or unresolved artifact source')
-            edges[artifact['artifact_id']] = {record['event_id']} | {s['source_id'] for s in artifact['sources']}
-    return edges
 
 
 def action_metrics(records):
@@ -98,12 +83,7 @@ def propagation(result, dataset):
     if len(roots) > 1:
         raise ValueError('Expected at most one injected fault per workflow run')
     edges = trace_graph(records)
-    tainted = set(roots)
-    while True:
-        following = tainted | {node for node, parents in edges.items() if parents & tainted}
-        if following == tainted:
-            break
-        tainted = following
+    tainted = downstream_closure(edges, roots)
     reference = reference_artifacts(dataset, FulfillmentState.from_dataset(dataset, result.task_id), result.task_id)
     exposed, affected, corrupted = set(), set(), set()
     tainted_calls = corrupted_calls = exposed_calls = 0
