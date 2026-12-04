@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict
+from time import perf_counter
 
 from core.artifact import AgentArtifact, artifact_source, tool_event_source
 from core.budget import RunBudget
@@ -16,17 +17,27 @@ from .checker import assess_run
 from .faults import FaultInjector
 from .models import ExecutionDecision
 from .state import FulfillmentState
+from .state_machine import (FulfillmentStateMachine, IncompleteFulfillmentError,
+                            StateTransitionRejected, TERMINAL_PHASES)
 from .tools import FulfillmentTools
 from .validation import differences, reference_artifacts
+
+
+SELECTIVE_MODES = {'selective_recovery', 'state_machine_selective_recovery'}
+ENFORCEMENT_MODES = {'state_machine', 'state_machine_selective_recovery'}
+PHASE2_MODES = SELECTIVE_MODES | ENFORCEMENT_MODES
 
 
 class Phase2Runner:
     """Retain completed work between execution passes within a single trial."""
 
     def __init__(self, workflow, task_id, *, fault=None, budget=None, mode='phase2_unprotected'):
-        if mode not in ('phase2_unprotected', 'selective_recovery'):
+        if mode not in PHASE2_MODES | {'phase2_unprotected'}:
             raise ValueError(f'Unknown Phase 2 mode: {mode}')
         self.mode = mode
+        self.selective_recovery_enabled = mode in SELECTIVE_MODES
+        self.enforce_transitions = mode in ENFORCEMENT_MODES
+        self.state_machine = FulfillmentStateMachine() if self.enforce_transitions else None
         if fault is not None and fault.case_id != task_id:
             raise ValueError('Fault schedule does not match the selected case')
         self.workflow = workflow
@@ -128,9 +139,46 @@ class Phase2Runner:
                                          'action': action.model_dump(mode='json'), 'attempt': max(1, self._passes),
                                          'action_index': index},
                                    parent_ids=[executor.artifact_id])
-        # Phase 1 audits but does not block unauthorized actions in unprotected mode.
+        if self.enforce_transitions:
+            self._enforce_transition(action, executor=executor, index=index,
+                                     audit_id=audit_id, policy_errors=policy_errors)
+        # Auditing alone does not block unauthorized actions in non-enforcing modes.
         self.tools.execute_action(action, triggered_by_artifact_id=executor.artifact_id,
                                   audit_event_id=audit_id)
+
+    def _enforce_transition(self, action, *, executor, index, audit_id, policy_errors):
+        started = perf_counter()
+        decision = self.state_machine.validate_transition(
+            self.state, action, policy_errors=policy_errors,
+            already_applied=self.tools._idempotency_key(action.tool) in self.state.idempotency_keys)
+        self.logger.log('transition_allowed' if decision.allowed else 'transition_rejected',
+                        stage=action.tool, data={
+                            'audit_event_id': audit_id, 'executor_id': executor.artifact_id,
+                            'action_index': index, 'action': action.model_dump(mode='json'),
+                            'attempt': self._passes, 'from_phase': decision.from_phase.value,
+                            'to_phase': decision.to_phase.value, 'errors': list(decision.errors),
+                            'policy_errors': list(decision.policy_errors),
+                            'lifecycle_errors': list(decision.lifecycle_errors),
+                            'latency_ms': (perf_counter() - started) * 1000,
+                        }, parent_ids=[audit_id, executor.artifact_id] +
+                        ([self.tools.last_write_event_id] if self.tools.last_write_event_id else []))
+        if not decision.allowed:
+            raise StateTransitionRejected('; '.join(decision.errors))
+
+    def _require_terminal_phase(self, executor):
+        # A truncated or empty action list may never request an illegal action.
+        # It still cannot count as completed without a terminal state.
+        started = perf_counter()
+        phase = self.state_machine.phase(self.state)
+        complete = phase in TERMINAL_PHASES
+        self.logger.log('completion_validated' if complete else 'completion_rejected',
+                        stage=executor.stage, data={
+                            'phase': phase.value, 'attempt': self._passes,
+                            'latency_ms': (perf_counter() - started) * 1000,
+                        }, parent_ids=[executor.artifact_id] +
+                        ([self.tools.last_write_event_id] if self.tools.last_write_event_id else []))
+        if not complete:
+            raise IncompleteFulfillmentError(f'Execution ended in nonterminal phase: {phase.value}')
 
     def execute_actions(self, executor):
         self._ensure_open()
@@ -151,6 +199,8 @@ class Phase2Runner:
                                    index=index, expected_actions=expected_actions)
             self.action_cursor = index + 1
             self.action_pending = False
+        if self.enforce_transitions:
+            self._require_terminal_phase(executor)
 
     def execute_pass(self):
         """Attempt the remaining work, retaining progress and error information."""
@@ -199,7 +249,7 @@ class Phase2Runner:
             error_type=self.error_type, error=self.error, initial_state=self.initial.snapshot(),
             final_state=self.state.snapshot(), task_check=task_check, stage_checks=stage_checks,
             fault_applied=self.injector.applied,
-            recovery_detected=(self.injector.applied if self.mode == 'selective_recovery'
+            recovery_detected=(self.injector.applied if self.selective_recovery_enabled
                                else self.run_status == 'error'),
         )
 
@@ -207,7 +257,7 @@ class Phase2Runner:
         """Execute one logical trial and finalize exactly once."""
         if self._passes:
             raise RuntimeError('Use finish() after executing passes explicitly')
-        if self.mode == 'selective_recovery':
+        if self.selective_recovery_enabled:
             from .selective_recovery import run_selective_recovery
             run_selective_recovery(self)
         else:

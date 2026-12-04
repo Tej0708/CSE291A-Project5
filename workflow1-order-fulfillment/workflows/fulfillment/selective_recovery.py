@@ -43,8 +43,11 @@ def select_action_checkpoint(runner, records, affected, *, executor_invalid):
         return ActionCheckpoint(initial, 0, None, None, records[0]['event_id'])
 
     audits = [row for row in records if row['event_type'] == 'action_audited']
-    starts, terminals = {}, {}
+    starts, terminals, rejections = {}, {}, {}
     for row in records:
+        if row['event_type'] == 'transition_rejected':
+            audit_id = row['data'].get('audit_event_id')
+            rejections.setdefault(audit_id, []).append(row)
         if row['event_type'] == 'tool_started':
             audit_id = row['data'].get('audit_event_id')
             if audit_id is not None:
@@ -72,11 +75,35 @@ def select_action_checkpoint(runner, records, affected, *, executor_invalid):
                 or audit['stage'] != actions[index].tool):
             raise RecoveryStateError('Action audit does not match the active execution plan')
         outcomes = terminals.get(audit_id, [])
+        action_starts = starts.get(audit_id, [])
+        rejected = rejections.get(audit_id, [])
+        if rejected:
+            # A guard rejection is evidence of *no dispatch*, not a failed
+            # tool call. It must be the final, pending action with no writes.
+            if len(rejected) != 1 or action_starts or outcomes:
+                raise RecoveryStateError('Ambiguous transition rejection evidence')
+            rejection = rejected[0]
+            data = rejection['data']
+            if (not runner.enforce_transitions or rejection['stage'] != audit['stage']
+                    or data.get('executor_id') != executor_id
+                    or data.get('action_index') != index
+                    or data.get('action') != audit['data']['action']
+                    or data.get('attempt') != audit['data'].get('attempt')
+                    or not data.get('errors')
+                    or not {audit_id, executor_id} <= set(rejection['parent_ids'])
+                    or (last_write is not None and last_write not in rejection['parent_ids'])
+                    or index != len(audits) - 1 or index != runner.action_cursor
+                    or not runner.action_pending or runner.error_type != 'StateTransitionRejected'
+                    or runner.state.snapshot() != snapshot
+                    or runner.tools.last_write_event_id != last_write):
+                raise RecoveryStateError('Transition rejection disagrees with retained action history')
+            if audit_id not in affected and rejection['event_id'] not in affected:
+                raise RecoveryStateError('Rejected action outside the invalidated dependency set')
+            return ActionCheckpoint(snapshot, index, executor_id, last_write, checkpoint_id)
         # With the original tools, each dispatch has one terminal event. Do not
         # silently reuse an ambiguous or incomplete record as a valid checkpoint.
         if len(outcomes) != 1:
             raise RecoveryStateError('Missing or ambiguous action completion evidence')
-        action_starts = starts.get(audit_id, [])
         if len(action_starts) != 1:
             raise RecoveryStateError('Missing or ambiguous action start evidence')
         start = action_starts[0]

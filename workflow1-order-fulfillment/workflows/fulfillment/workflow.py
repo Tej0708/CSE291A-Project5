@@ -33,7 +33,7 @@ class FulfillmentWorkflow(Workflow):
 
     def run(self, task_id: str, *, fault: FaultSpec | None = None,
             mode: str = 'unprotected', budget: RunBudget | None = None) -> WorkflowResult:
-        if mode == 'selective_recovery':
+        if mode in ('selective_recovery', 'state_machine', 'state_machine_selective_recovery'):
             from .workflow_phase2 import Phase2Runner
             return Phase2Runner(self, task_id, fault=fault, budget=budget, mode=mode).run()
         if mode not in ('unprotected', 'full_restart', 'always_verify'):
