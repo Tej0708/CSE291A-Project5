@@ -4,7 +4,9 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from core.budget import RunBudget
+from core.execution_modes import MODES
 from .metrics import summarize_trace
+from .recovery_metrics import summarize_recovery
 from .propagation import discarded_calls, propagation
 from .records import write_json
 from .scripted_model import ScriptedModelClient
@@ -22,8 +24,8 @@ def trial(workflow, task_id, *, mode, fault=None, budget=None):
         'case_id': task_id, 'fault_id': fault.fault_id if fault else None, 'method': mode,
         'checker_passed': result.check.passed, 'task_passed': result.task_check.passed,
         'run_status': result.run_status, 'error_type': result.error_type,
-        'recovery_latency_ms': sum(item['e2e_latency_ms'] for item in measured[1:])
-                               + sum(item['repair_latency_ms'] for item in measured),
+        **summarize_recovery(result, mode),
+        'trace_count': len(attempts),
         'metrics': metrics, 'wasted_work': discarded_calls(attempts, mode),
         'attempts': [{'run_id': item.run_id, 'log_path': item.log_path,
                       'recovery_detected': item.recovery_detected,
@@ -34,20 +36,24 @@ def trial(workflow, task_id, *, mode, fault=None, budget=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', required=True)
+    parser.add_argument('--mode', action='append', choices=MODES, help='Repeat to select modes; default: all six')
     args = parser.parse_args()
+    if len(set(args.mode or [])) != len(args.mode or []):
+        parser.error('Do not repeat --mode')
+    modes = [mode for mode in MODES if mode in (args.mode or MODES)]
     destination = Path(args.output_dir)
     destination.mkdir(parents=True, exist_ok=False)
     workflow = FulfillmentWorkflow(model_client=ScriptedModelClient(), log_dir=destination / 'traces')
     faults = [replace(fault, timeout_ms=0) for fault in default_faults()]
     rows = []
     for task_id in sorted({fault.case_id for fault in faults}):
-        for mode in ('unprotected', 'full_restart', 'always_verify'):
+        for mode in modes:
             rows.append(trial(workflow, task_id, mode=mode))
     for fault in faults:
-        for mode in ('unprotected', 'full_restart', 'always_verify'):
+        for mode in modes:
             rows.append(trial(workflow, fault.case_id, mode=mode, fault=fault))
     write_json(destination / 'results.json', {
-        'model': 'scripted_offline', 'transient_faults': True, 'trials': rows,
+        'model': 'scripted_offline', 'transient_faults': True, 'modes': modes, 'trials': rows,
     })
 
 

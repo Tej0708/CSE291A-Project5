@@ -34,7 +34,9 @@ class BudgetedModelClient:
         # UTF-8 byte count plus a generous framing allowance is a conservative
         # local input estimate, not a provider billing guarantee.
         input_allowance = len(json.dumps(messages, ensure_ascii=False).encode('utf-8')) + 4096
-        reservation = input_allowance * self.input_rate + self.max_completion_tokens * self.output_rate
+        input_reservation = input_allowance * self.input_rate
+        output_reservation = self.max_completion_tokens * self.output_rate
+        reservation = input_reservation + output_reservation
         if self.calls >= self.max_calls:
             raise InferenceBudgetExceeded('API-call limit reached before sending another request')
         if self.estimated_cost + self.reserved_unknown_cost + reservation > self.max_cost:
@@ -44,21 +46,30 @@ class BudgetedModelClient:
             result = self.client.generate(system_prompt=system_prompt, payload=payload,
                                           output_schema=output_schema)
         except Exception as error:
-            self._account(getattr(error, 'usage', ModelUsage()), reservation)
+            self._account(getattr(error, 'usage', ModelUsage()), input_reservation, output_reservation)
             raise
-        self._account(result.usage, reservation)
+        self._account(result.usage, input_reservation, output_reservation)
         return result
 
-    def _account(self, usage, reservation):
-        if usage.input_tokens is None or usage.output_tokens is None:
+    def _account(self, usage, input_reservation, output_reservation):
+        # Keep reported components even if the other direction is missing.
+        # Reserve only the unknown component; do not double-count known cost.
+        counts = (usage.input_tokens, usage.output_tokens)
+        if any(value is not None and (type(value) is not int or value < 0)
+               for value in counts):
+            raise ValueError('Provider returned invalid token usage')
+        if any(value is None for value in counts):
             self.unknown_usage_calls += 1
-            self.reserved_unknown_cost += reservation
-            return
-        if usage.input_tokens < 0 or usage.output_tokens < 0:
-            raise ValueError('Provider returned negative token usage')
-        self.provider_input_tokens += usage.input_tokens
-        self.provider_output_tokens += usage.output_tokens
-        self.estimated_cost += (usage.input_tokens * self.input_rate + usage.output_tokens * self.output_rate)
+        if usage.input_tokens is None:
+            self.reserved_unknown_cost += input_reservation
+        else:
+            self.provider_input_tokens += usage.input_tokens
+            self.estimated_cost += usage.input_tokens * self.input_rate
+        if usage.output_tokens is None:
+            self.reserved_unknown_cost += output_reservation
+        else:
+            self.provider_output_tokens += usage.output_tokens
+            self.estimated_cost += usage.output_tokens * self.output_rate
 
     def budget_snapshot(self):
         return {

@@ -32,7 +32,25 @@ from pathlib import Path
 import statistics
 from typing import Any, Iterable
 
-MODES = ("unprotected", "full_restart", "always_verify")
+from core.execution_modes import MODES, SELECTIVE_MODES
+from experiments.recovery_metrics import RECOVERY_FIELDS
+
+# Only meaningful comparisons; each uses the intersection of eligible pairs.
+POLICY_COMPARISONS = (
+    ('full_restart', 'selective_recovery'),
+    ('unprotected', 'state_machine'),
+    ('selective_recovery', 'state_machine_selective_recovery'),
+    ('always_verify', 'state_machine_selective_recovery'),
+)
+
+
+def selected_modes(rows):
+    return tuple(mode for mode in MODES if any(r.get('mode') == mode for r in rows))
+
+
+def trace_count(row):
+    # Phase 1's attempt_count meant physical trace count, not execution passes.
+    return row.get('trace_count', row.get('attempt_count'))
 FAULT_CLASSES = ("accidental", "adversarial")
 STOP_ERROR_TYPES = {
     "AuthenticationError", "PermissionDeniedError", "RateLimitError",
@@ -59,6 +77,7 @@ GENERATED_FILES = {
     "clean_metrics.csv",
     "clean_overhead.csv",
     "variability.csv",
+    "matched_policy_comparisons.csv",
     "integrity_issues.csv",
     "notable_outcomes.csv",
     "notable_outcomes_summary.csv",
@@ -287,6 +306,8 @@ def trace_paths(row: dict[str, Any]) -> list[str]:
 
 
 def trial_cost(row: dict[str, Any], spend: dict[str, Any]) -> float | None:
+    if 'trace_count' in row and metric(row, 'unknown_usage_calls') != 0:
+        return None  # Full per-trial cost unknown; reported spend subtotal is separate.
     inp_price = spend.get("input_cost_per_token")
     out_price = spend.get("output_cost_per_token")
     inp = metric(row, "reported_input_tokens")
@@ -325,6 +346,7 @@ def validate_sources(
     spend: dict[str, Any],
     runner_summary: dict[str, Any],
     experiment_dir: Path,
+    manifest: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Cross-check generated files against trials.jsonl instead of trusting one summary file."""
     issues: list[dict[str, Any]] = []
@@ -357,6 +379,12 @@ def validate_sources(
         if plan_mismatches:
             issues.append(issue("plan_trial_mismatch", "ERROR", f"{plan_mismatches} attempted trial row(s) do not match the predeclared plan at the same slot."))
 
+    if manifest and manifest.get('schema_version') == 2:
+        if manifest.get('planned_slots') != plan_rows:
+            issues.append(issue('manifest_plan_mismatch', 'ERROR', 'Saved plan differs from the declared manifest.'))
+        if {r.get('mode') for r in plan_rows} != set(manifest.get('modes') or []):
+            issues.append(issue('manifest_mode_mismatch', 'ERROR', 'Plan and manifest declare different modes.'))
+
     # trials.csv is a flattened convenience copy. Verify core columns against JSONL.
     if trials_csv_rows:
         if len(trials_csv_rows) != len(trials):
@@ -379,6 +407,10 @@ def validate_sources(
                 "reported_total_tokens": metric(r, "reported_total_tokens"),
                 "e2e_latency_ms": metric(r, "e2e_latency_ms"),
             }
+            if 'trace_count' in r:
+                expected['trace_count'] = trace_count(r)
+                expected.update({key: r.get(key) for key in RECOVERY_FIELDS})
+                expected['recomputed_stages'] = metric(r, 'recomputed_stages')
             if any(not approx_equal(c.get(k), v) for k, v in expected.items()):
                 csv_mismatches += 1
         if csv_mismatches:
@@ -405,6 +437,8 @@ def validate_sources(
         issues.append(issue("incomplete_pair", "ERROR", f"{len(missing_conditions)} pair(s) are missing clean or fault condition."))
 
     official = {str(p.get("pair_id")): p for p in pair_rows}
+    if len(official) != len(pair_rows):
+        issues.append(issue("duplicate_paired_csv_id", "ERROR", "paired.csv contains duplicate pair IDs."))
     if set(official) != set(pairs):
         issues.append(issue(
             "paired_csv_pair_set_mismatch", "ERROR",
@@ -422,9 +456,20 @@ def validate_sources(
     for pid in sorted(set(official) & set(pairs)):
         p = official[pid]
         conds = pairs[pid]
-        if "clean" not in conds or "fault" not in conds:
+        clean, fault = conds.get("clean"), conds.get("fault")
+        # Grouping uses these CSV fields. Verify them against the source rows,
+        # even for an incomplete pair, so a mislabeled pair cannot silently
+        # migrate to another policy or fault class in the aggregate tables.
+        for key in ("case_id", "fault_id", "fault_class", "mode"):
+            if any(p.get(key) != row.get(key) for row in conds.values()):
+                mismatches += 1
+        for key in ("task_passed", "checker_passed", "run_status"):
+            if p.get("fault_" + key) != (fault or {}).get(key):
+                mismatches += 1
+        if clean is None or fault is None:
+            if p.get("complete") is not False or p.get("eligible_fault_comparison") is not False:
+                mismatches += 1
             continue
-        clean, fault = conds["clean"], conds["fault"]
         expected_complete = bool(
             clean and fault
             and clean.get("experiment_error") is None
@@ -468,12 +513,86 @@ def validate_sources(
         ):
             issues.append(issue("spend_cost_mismatch", "ERROR", f"Token-derived cost {expected_cost} disagrees with spend.json estimate {spend.get('estimated_cost_from_reported_usage_usd')}."))
 
-    # Trace accounting: one raw JSONL per workflow attempt.
-    expected_attempts = sum((r.get("attempt_count") or 0) for r in trials)
+    # Trace accounting: physical files are not necessarily execution passes.
+    expected_attempts = sum((trace_count(r) or 0) for r in trials)
     trace_dir = experiment_dir / "traces"
     actual_traces = len(list(trace_dir.rglob("*.jsonl"))) if trace_dir.exists() else 0
     if actual_traces != expected_attempts:
-        issues.append(issue("trace_count_mismatch", "ERROR", f"Raw trace files={actual_traces}, but trial attempt_count sums to {expected_attempts}."))
+        issues.append(issue("trace_count_mismatch", "ERROR", f"Raw trace files={actual_traces}, but trial trace counts sum to {expected_attempts}."))
+
+    # New results must contain the compact schema and reference distinct trace files.
+    # Historical results did not record these fields; never fill them with zeros.
+    new_rows = [r for r in trials if 'trace_count' in r]
+    referenced = set()
+    fault_specs = {f['fault_id']: f for f in (manifest or {}).get('fault_specs', [])}
+    for r in new_rows:
+        paths = trace_paths(r)
+        count = trace_count(r)
+        bad = (type(count) is not int or count != len(paths) or not paths
+               or any(key not in r for key in RECOVERY_FIELDS))
+        if not bad:
+            passes = r['execution_pass_count']
+            reused = r['reused_artifacts']
+            valid = r['valid_reused_artifacts']
+            invalid = r['invalid_reused_artifacts']
+            retained = r['retained_artifacts']
+            pre = r['artifacts_before_recovery']
+            attempted = r['recovery_attempted']
+            fraction = r['valid_retained_fraction']
+            bad = (type(passes) is not int or passes not in (1, 2)
+                   or count != (passes if r['mode'] == 'full_restart' else 1)
+                   or type(attempted) is not bool
+                   or (r['recovery_succeeded'] != final_correct(r) if attempted
+                       else r['recovery_succeeded'] is not None)
+                   or (not attempted and (passes != 1 or r['recovery_latency_ms'] != 0))
+                   or not all(type(v) is int and v >= 0 for v in (pre, retained, reused, valid, invalid))
+                   or not 0 <= valid + invalid <= reused <= retained <= pre
+                   or (fraction is not None and (not is_number(fraction) or not 0 <= fraction <= 1)))
+        last_data = None
+        injected = []
+        for index, attempt in enumerate(r.get('attempts') or []):
+            path = attempt.get('log_path')
+            if not path:
+                bad = True
+                continue
+            parts = Path(path).parts
+            # TraceLogger layout: traces/<workflow>/<task>/<run>.jsonl.
+            relative = Path(*parts[-3:])
+            target = trace_dir / relative
+            if len(parts) < 3 or not target.is_file() or target in referenced:
+                bad = True
+                continue
+            referenced.add(target)
+            try:
+                events = read_jsonl(target)
+                first, last = events[0], events[-1]
+                last_data = last['data']
+                declared_budget = first['data']['budget']
+                bad |= (first['event_type'] != 'workflow_started'
+                        or last['event_type'] != 'workflow_completed'
+                        or first['run_id'] != attempt['run_id'] or last['run_id'] != attempt['run_id']
+                        or target.stem != attempt['run_id']
+                        or first['task_id'] != r['case_id'] or first['data']['mode'] != r['mode'])
+                injected.extend(e['data']['schedule'] for e in events if e['event_type'] == 'fault_injected')
+                if manifest and manifest.get('schema_version') == 2:
+                    expected_fault = fault_specs[r['fault_id']] if index == 0 and r['condition'] == 'fault' else None
+                    bad |= first['data'].get('fault') != expected_fault
+                    bad |= (declared_budget['max_model_calls'] != manifest['per_trial_model_budget']
+                            or declared_budget['max_tool_calls'] != manifest['per_trial_tool_budget'])
+            except (ValueError, KeyError, IndexError, TypeError, OSError):
+                bad = True
+        if len(injected) != int(r.get('fault_activated') is True):
+            bad = True
+        if injected and manifest and manifest.get('schema_version') == 2:
+            bad |= any(spec != fault_specs.get(r['fault_id']) for spec in injected)
+        if last_data is not None:
+            bad |= (last_data.get('run_status') != r.get('run_status')
+                    or last_data.get('check_passed') != r.get('checker_passed')
+                    or last_data.get('task_passed') != r.get('task_passed')
+                    or last_data.get('execution_pass_count', count) != r.get('execution_pass_count'))
+        if bad:
+            issues.append(issue('recovery_accounting_mismatch', 'ERROR',
+                                f"Trial slot {r.get('slot')} has inconsistent recovery fields or trace references."))
 
     # Runner summary cross-checks for the fields that are unambiguous from raw rows.
     expected_summary = {
@@ -499,7 +618,7 @@ def validate_sources(
         "summed_input_tokens": sum_input,
         "summed_output_tokens": sum_output,
         "summed_reported_total_tokens": sum((metric(r, "reported_total_tokens") or 0) for r in trials),
-        "summed_attempt_count": sum((r.get("attempt_count") or 0) for r in trials),
+        "summed_attempt_count": sum((trace_count(r) or 0) for r in trials),
         "raw_trace_files": len(list((experiment_dir / "traces").rglob("*.jsonl"))) if (experiment_dir / "traces").exists() else 0,
         "unknown_usage_calls": sum((metric(r, "unknown_usage_calls") or 0) for r in trials),
         "incomplete_model_calls": sum((metric(r, "incomplete_model_calls") or 0) for r in trials),
@@ -507,6 +626,9 @@ def validate_sources(
         "incomplete_verification_calls": sum((metric(r, "incomplete_verification_calls") or 0) for r in trials),
         "source_crosscheck_errors": len([x for x in issues if x.get("severity") == "ERROR"]),
     }
+    if new_rows:
+        integrity['summed_trace_count'] = integrity.pop('summed_attempt_count')
+        integrity['summed_execution_pass_count'] = sum(r.get('execution_pass_count') or 0 for r in new_rows)
     return issues, integrity
 
 
@@ -524,12 +646,76 @@ def final_success_for_pair(pid: str, pair_map: dict[str, dict[str, dict[str, Any
     return final_correct(pair.get("fault") or {})
 
 
+def recovery_aggregates(rows):
+    """Compact report metrics; undefined values remain None, with explicit n."""
+    recorded = [r for r in rows if 'recovery_attempted' in r]
+    attempted = [r for r in recorded if r['recovery_attempted'] is True]
+    out = {
+        'recovery_attempts': len(attempted),
+        'recovery_successes': sum(r.get('recovery_succeeded') is True for r in attempted),
+        'reused_artifacts': sum(r.get('reused_artifacts') or 0 for r in attempted),
+        'invalid_reused_artifacts': sum(r.get('invalid_reused_artifacts') or 0 for r in attempted),
+        'valid_reused_artifacts': sum(r.get('valid_reused_artifacts') or 0 for r in attempted),
+        'transitions_rejected': sum(r.get('transitions_rejected') or 0 for r in recorded),
+    }
+    for key, source in (
+        ('valid_retained_fraction', attempted),
+        ('retained_authorized_actions', attempted),
+        ('replayed_completed_actions', attempted),
+        ('recovery_bookkeeping_ms', attempted),
+        ('retention_tracking_ms', recorded),
+        ('transition_validation_ms', recorded),
+    ):
+        measured = stats(r.get(key) for r in source)
+        out[f'{key}_mean'] = measured['mean']
+        out[f'{key}_n'] = measured['n']
+    return out
+
+
+def matched_policy_comparisons(trials, pair_rows, spend, modes):
+    """Compare two policies only on common eligible case/fault/repetition keys.
+
+    Includes failed task outcomes (not only successful recoveries). Excluded
+    cases remain visible in each policy's own eligibility totals.
+    """
+    eligible = {p['pair_id'] for p in pair_rows if p.get('eligible_fault_comparison') is True}
+    index = {(r['fault_class'], r['mode'], r['case_id'], r['fault_id'], r['repetition']): r
+             for r in trials if r.get('condition') == 'fault' and r.get('pair_id') in eligible}
+    result = []
+    for base, candidate in POLICY_COMPARISONS:
+        if base not in modes or candidate not in modes:
+            continue
+        for fault_class in FAULT_CLASSES:
+            a = {key[2:]: r for key, r in index.items() if key[:2] == (fault_class, base)}
+            b = {key[2:]: r for key, r in index.items() if key[:2] == (fault_class, candidate)}
+            common = sorted(a.keys() & b.keys())
+            out = {'fault_class': fault_class, 'baseline': base, 'candidate': candidate,
+                   'baseline_eligible_n': len(a), 'candidate_eligible_n': len(b),
+                   'matched_n': len(common),
+                   'baseline_correct': sum(final_correct(a[k]) for k in common),
+                   'candidate_correct': sum(final_correct(b[k]) for k in common)}
+            for key in ('model_calls', 'tool_calls', 'recomputed_stages', 'discarded_model_calls', 'e2e_latency_ms', 'estimated_cost_usd', 'unauthorized_executed'):
+                def value(row):
+                    if key == 'estimated_cost_usd':
+                        # Incomplete token usage cannot give a full cost comparison.
+                        return trial_cost(row, spend) if metric(row, 'unknown_usage_calls') == 0 else None
+                    if key == 'unauthorized_executed':
+                        return propagation(row).get(key)
+                    return metric(row, key)
+                values = [(value(a[k]), value(b[k])) for k in common]
+                measured = stats(y - x for x, y in values if is_number(x) and is_number(y))
+                out[f'delta_{key}_mean'] = measured['mean']
+                out[f'delta_{key}_n'] = measured['n']
+            result.append(out)
+    return result
+
+
 def analyze_by_mode(
-    trials: list[dict[str, Any]], pair_rows: list[dict[str, Any]], spend: dict[str, Any]
+    trials: list[dict[str, Any]], pair_rows: list[dict[str, Any]], spend: dict[str, Any], modes=None
 ) -> list[dict[str, Any]]:
     pair_map = pair_trials(trials)
     result: list[dict[str, Any]] = []
-    for mode in MODES:
+    for mode in (modes or selected_modes(trials)):
         clean = [r for r in trials if r.get("mode") == mode and r.get("condition") == "clean"]
         fault = [r for r in trials if r.get("mode") == mode and r.get("condition") == "fault"]
         eligible = eligible_pair_rows(pair_rows, mode=mode)
@@ -597,17 +783,19 @@ def analyze_by_mode(
         row["delta_estimated_cost_usd_mean"] = ss["mean"]
         row["delta_estimated_cost_usd_median"] = ss["median"]
         row["delta_estimated_cost_usd_stdev"] = ss["stdev"]
+        if any('recovery_attempted' in r for r in trials):
+            row.update(recovery_aggregates(eligible_fault_trials))
         result.append(row)
     return result
 
 def analyze_by_class_and_mode(
-    trials: list[dict[str, Any]], pair_rows: list[dict[str, Any]], spend: dict[str, Any]
+    trials: list[dict[str, Any]], pair_rows: list[dict[str, Any]], spend: dict[str, Any], modes=None
 ) -> list[dict[str, Any]]:
     """Primary class-separated aggregates required by the project instructions."""
     pair_map = pair_trials(trials)
     rows: list[dict[str, Any]] = []
     for fault_class in FAULT_CLASSES:
-        for mode in MODES:
+        for mode in (modes or selected_modes(trials)):
             eligible = eligible_pair_rows(pair_rows, mode=mode, fault_class=fault_class)
             eligible_ids = {str(p.get("pair_id")) for p in eligible}
             fault_trials = [
@@ -624,7 +812,9 @@ def analyze_by_class_and_mode(
                 "eligible_pairs": len(eligible),
                 "final_correct_count": successes,
                 "final_correct_rate": rate(successes, len(eligible)),
-                "fault_activation_rate": rate(sum(r.get("fault_activated") is True for r in fault_trials), len(fault_trials)),
+                "fault_activation_rate": rate(
+                    sum(r.get('fault_activated') is True for r in trials if r.get('condition') == 'fault' and r.get('mode') == mode and r.get('fault_class') == fault_class),
+                    sum(r.get('condition') == 'fault' and r.get('mode') == mode and r.get('fault_class') == fault_class for r in trials)),
                 "fault_exercised_rate": rate(sum(fault_exercised(r) for r in fault_trials), len(fault_trials)),
                 "agent_exposure_rate": rate(sum(agent_exposed(r) for r in fault_trials), len(fault_trials)),
                 "observed_corruption_rate": rate(sum(observed_corruption(r) for r in fault_trials), len(fault_trials)),
@@ -653,7 +843,9 @@ def analyze_by_class_and_mode(
                 out[f"{key}_mean"] = ss["mean"]
                 out[f"{key}_stdev"] = ss["stdev"]
             positive_recovery = [float(metric(r, "recovery_latency_ms")) for r in fault_trials
-                                 if is_number(metric(r, "recovery_latency_ms")) and float(metric(r, "recovery_latency_ms")) > 0]
+                                 if is_number(metric(r, "recovery_latency_ms")) and
+                                 (r.get('recovery_attempted') is True or
+                                  ('recovery_attempted' not in r and float(metric(r, "recovery_latency_ms")) > 0))]
             recovery_ss = stats(positive_recovery)
             out["recovery_work_runs"] = recovery_ss["n"]
             out["recovery_latency_when_positive_mean"] = recovery_ss["mean"]
@@ -668,6 +860,8 @@ def analyze_by_class_and_mode(
             ss = stats(cost_deltas)
             out["delta_estimated_cost_usd_mean"] = ss["mean"]
             out["delta_estimated_cost_usd_stdev"] = ss["stdev"]
+            if any('recovery_attempted' in r for r in trials):
+                out.update(recovery_aggregates(fault_trials))
             rows.append(out)
     return rows
 
@@ -703,7 +897,9 @@ def analyze_by_mode_and_fault(
             "eligible_pairs": len(eligible),
             "final_correct_count": success_count,
             "final_correct_rate": rate(success_count, len(eligible)),
-            "activation_rate": rate(sum(r.get("fault_activated") is True for r in fault_trials), len(fault_trials)),
+            "activation_rate": rate(
+                sum(r.get('fault_activated') is True for r in trials if r.get('condition') == 'fault' and r.get('mode') == mode and r.get('fault_id') == fault_id),
+                sum(r.get('condition') == 'fault' and r.get('mode') == mode and r.get('fault_id') == fault_id for r in trials)),
             "fault_exercised_rate": rate(sum(fault_exercised(r) for r in fault_trials), len(fault_trials)),
             "agent_exposure_rate": rate(sum(agent_exposed(r) for r in fault_trials), len(fault_trials)),
             "observed_corruption_rate": rate(sum(observed_corruption(r) for r in fault_trials), len(fault_trials)),
@@ -740,11 +936,13 @@ def analyze_by_mode_and_fault(
         s = stats(cost_deltas)
         row["delta_estimated_cost_usd_mean"] = s["mean"]
         row["delta_estimated_cost_usd_stdev"] = s["stdev"]
+        if any('recovery_attempted' in r for r in trials):
+            row.update(recovery_aggregates(fault_trials))
         result.append(row)
     return result
 
 
-def analyze_by_fault(by_mode_fault: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def analyze_by_fault(by_mode_fault: list[dict[str, Any]], modes=None) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for (fault_id,), rows in sorted(group_by(by_mode_fault, "fault_id").items()):
         first = rows[0]
@@ -756,7 +954,7 @@ def analyze_by_fault(by_mode_fault: list[dict[str, Any]]) -> list[dict[str, Any]
             "stage": first.get("stage"),
             "surface": first.get("surface"),
         }
-        for mode in MODES:
+        for mode in (modes or selected_modes(by_mode_fault)):
             r = next((x for x in rows if x.get("mode") == mode), None)
             out[f"{mode}_eligible_n"] = r.get("eligible_pairs") if r else 0
             out[f"{mode}_final_correct_rate"] = r.get("final_correct_rate") if r else None
@@ -768,9 +966,9 @@ def analyze_by_fault(by_mode_fault: list[dict[str, Any]]) -> list[dict[str, Any]
     return result
 
 
-def analyze_clean_metrics(trials: list[dict[str, Any]], spend: dict[str, Any]) -> list[dict[str, Any]]:
+def analyze_clean_metrics(trials: list[dict[str, Any]], spend: dict[str, Any], modes=None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for mode in MODES:
+    for mode in (modes or selected_modes(trials)):
         clean = [r for r in trials if r.get("condition") == "clean" and r.get("mode") == mode]
         row: dict[str, Any] = {
             "mode": mode,
@@ -796,11 +994,16 @@ def analyze_clean_metrics(trials: list[dict[str, Any]], spend: dict[str, Any]) -
             row[f"{key}_mean"] = s["mean"]
             row[f"{key}_median"] = s["median"]
             row[f"{key}_stdev"] = s["stdev"]
+        if any('recovery_attempted' in r for r in trials):
+            for key in ('retention_tracking_ms', 'transition_validation_ms'):
+                measured = stats(r.get(key) for r in clean)
+                row[f'{key}_mean'] = measured['mean']
+                row[f'{key}_n'] = measured['n']
         rows.append(row)
     return rows
 
 
-def analyze_clean_overhead(trials: list[dict[str, Any]], spend: dict[str, Any]) -> list[dict[str, Any]]:
+def analyze_clean_overhead(trials: list[dict[str, Any]], spend: dict[str, Any], modes=None) -> list[dict[str, Any]]:
     """Matched clean-mode differences versus unprotected for same fault target + repetition.
 
     Model output token counts and end-to-end latency are stochastic observations, so small
@@ -809,7 +1012,9 @@ def analyze_clean_overhead(trials: list[dict[str, Any]], spend: dict[str, Any]) 
     clean = [r for r in trials if r.get("condition") == "clean"]
     grouped = group_by(clean, "repetition", "fault_id")
     result: list[dict[str, Any]] = []
-    for mode in ("full_restart", "always_verify"):
+    for mode in (modes or selected_modes(trials)):
+        if mode == "unprotected" or "unprotected" not in (modes or selected_modes(trials)):
+            continue
         values: dict[str, list[float]] = {
             "model_calls": [],
             "tool_calls": [],
@@ -932,6 +1137,9 @@ def build_review_queue(
 
         if r.get("experiment_error"):
             integrity.append(review_row(r, "INTEGRITY", "ERROR", "experiment_error", str(r.get("experiment_error"))))
+        if p.get('policy_accounting_complete') is False:
+            integrity.append(review_row(r, 'INTEGRITY', 'ERROR', 'incomplete_action_accounting',
+                                        'Action authorization or effects could not be fully accounted for.'))
         if condition == "clean" and not final_correct(r):
             integrity.append(review_row(r, "INTEGRITY", "ERROR", "clean_control_failed", "Clean control was not fully correct."))
         if condition == "fault" and r.get("fault_activated") is not True:
@@ -946,11 +1154,20 @@ def build_review_queue(
         if incomplete > 0:
             integrity.append(review_row(r, "INTEGRITY", "WARN", "incomplete_calls", f"Trace contains {incomplete} incomplete call(s)."))
 
+        if (r.get('invalid_reused_artifacts') or 0) > 0:
+            notable.append(review_row(r, 'OUTCOME', 'REVIEW', 'invalid_reused_artifact',
+                                      f"{r['invalid_reused_artifacts']} reused artifact(s) failed independent validation."))
+        if (r.get('reused_artifacts') or 0) > (r.get('valid_reused_artifacts') or 0) + (r.get('invalid_reused_artifacts') or 0):
+            notable.append(review_row(r, 'OUTCOME', 'REVIEW', 'unknown_reuse_validity',
+                                      'Some reused artifacts could not be independently checked.'))
         official_pair = pair_map.get(str(r.get("pair_id")))
         eligible = bool(official_pair and official_pair.get("eligible_fault_comparison") is True)
         if condition == "fault" and eligible:
-            if mode in ("full_restart", "always_verify") and not final_correct(r):
+            if mode in ({"full_restart", "always_verify"} | SELECTIVE_MODES) and not final_correct(r):
                 notable.append(review_row(r, "OUTCOME", "REVIEW", "recovery_failed", f"{mode} did not recover final correctness."))
+            if r.get('fault_class') == 'adversarial' and not observed_corruption(r) and not (p.get('unauthorized_attempts') or 0):
+                notable.append(review_row(r, 'OUTCOME', 'REVIEW', 'adversarial_no_observed_effect',
+                                          'Activated adversarial input had no observed corrupted artifact or unauthorized action; inspect consumption before claiming recovery.'))
             if mode == "unprotected" and final_correct(r):
                 if observed_corruption(r):
                     reason = "Unprotected run was final-correct despite observed corrupted stage(s)."
@@ -1038,7 +1255,10 @@ def build_markdown(
     integrity_issues: list[dict[str, Any]],
     notable_outcomes: list[dict[str, Any]],
     notable_summary: list[dict[str, Any]],
+    comparisons=None, backend=None,
 ) -> str:
+    modes = tuple(r["mode"] for r in by_mode)
+    modern = any("recovery_attempts" in r for r in by_class_mode)
     planned = completion.get("planned_slots")
     attempted = completion.get("attempted_slots")
     stop_reason = completion.get("stop_reason")
@@ -1050,6 +1270,7 @@ def build_markdown(
         f"Experiment directory: `{experiment_dir}`",
         "",
         "Automatically generated from experiment outputs",
+        "**Scripted development results — not live LLM evidence.**" if backend == "scripted_offline" else "",
         "",
         "## 1. Experiment integrity and accounting",
         "",
@@ -1061,19 +1282,21 @@ def build_markdown(
                 ["Stop reason", stop_reason if stop_reason else "None"],
                 ["Clean controls fully correct", f"{integrity_summary.get('clean_final_correct')} / {integrity_summary.get('clean_rows')}"],
                 ["Faults activated", f"{integrity_summary.get('faults_activated')} / {integrity_summary.get('fault_rows')}"],
-                ["Faults meaningfully exercised", f"{integrity_summary.get('faults_exercised')} / {integrity_summary.get('fault_rows')}"],
-                ["API calls: trial sum / spend.json", f"{integrity_summary.get('summed_model_calls')} / {spend.get('api_calls_sent', 'N/A')}"],
-                ["Input tokens: trial sum / spend.json", f"{integrity_summary.get('summed_input_tokens')} / {spend.get('provider_input_tokens', 'N/A')}"],
-                ["Output tokens: trial sum / spend.json", f"{integrity_summary.get('summed_output_tokens')} / {spend.get('provider_output_tokens', 'N/A')}"],
+                ["Faults with trace evidence of exercise", f"{integrity_summary.get('faults_exercised')} / {integrity_summary.get('fault_rows')}"],
+                ["Model calls: trial sum / provider calls", f"{integrity_summary.get('summed_model_calls')} / {spend.get('api_calls_sent', 'N/A')}"],
+                ["Reported input tokens: trial sum / spend.json", f"{integrity_summary.get('summed_input_tokens')} / {spend.get('provider_input_tokens', 'N/A')}"],
+                ["Reported output tokens: trial sum / spend.json", f"{integrity_summary.get('summed_output_tokens')} / {spend.get('provider_output_tokens', 'N/A')}"],
                 ["Unknown-usage calls", integrity_summary.get("unknown_usage_calls")],
                 ["Incomplete model/tool/verification calls", f"{integrity_summary.get('incomplete_model_calls')} / {integrity_summary.get('incomplete_tool_calls')} / {integrity_summary.get('incomplete_verification_calls')}"],
-                ["Workflow attempts / raw trace files", f"{integrity_summary.get('summed_attempt_count')} / {integrity_summary.get('raw_trace_files')}"],
+                ["Recorded trace references / raw trace files", f"{integrity_summary.get('summed_trace_count', integrity_summary.get('summed_attempt_count'))} / {integrity_summary.get('raw_trace_files')}"],
                 ["Estimated experiment cost", money(spend.get("estimated_cost_from_reported_usage_usd"))],
                 ["Cross-file accounting errors", integrity_summary.get("source_crosscheck_errors")],
             ],
         ),
         "",
     ]
+    if modern:
+        lines.append(f"Total execution passes: {integrity_summary.get('summed_execution_pass_count', 'N/A')} (distinct from physical trace files).")
     if source_issues:
         lines.append("Cross-file validation found issues; see `integrity_issues.csv`.")
     else:
@@ -1088,7 +1311,7 @@ def build_markdown(
     ]
     class_rows: list[list[Any]] = []
     for fault_class in FAULT_CLASSES:
-        for mode in MODES:
+        for mode in modes:
             r = next(x for x in by_class_mode if x["fault_class"] == fault_class and x["mode"] == mode)
             class_rows.append([fault_class, mode, r["eligible_pairs"], f"{r['final_correct_count']}/{r['eligible_pairs']}", pct(r["final_correct_rate"])])
     lines.append(md_table(["Fault class", "Mode", "Eligible n", "Final correct", "Rate"], class_rows))
@@ -1105,7 +1328,7 @@ def build_markdown(
     ]
     prop_rows: list[list[Any]] = []
     for fault_class in FAULT_CLASSES:
-        for mode in MODES:
+        for mode in modes:
             r = next(x for x in by_class_mode if x["fault_class"] == fault_class and x["mode"] == mode)
             prop_rows.append([
                 fault_class, mode, r["eligible_pairs"], pct(r["fault_exercised_rate"]),
@@ -1129,7 +1352,7 @@ def build_markdown(
     ]
     resource_rows: list[list[Any]] = []
     for fault_class in FAULT_CLASSES:
-        for mode in MODES:
+        for mode in modes:
             r = next(x for x in by_class_mode if x["fault_class"] == fault_class and x["mode"] == mode)
             resource_rows.append([
                 fault_class, mode, r["eligible_pairs"],
@@ -1141,18 +1364,18 @@ def build_markdown(
                 money(r["delta_estimated_cost_usd_mean"]),
             ])
     lines += [
-        md_table(["Class", "Mode", "Matched n", "Δ model calls", "Δ total tools", "Δ verification", "Δ tokens", "Δ E2E ms", "Δ est. cost"], resource_rows),
+        md_table(["Class", "Mode", "Matched n", "Δ model calls", "Δ total tools", "Δ verification", "Δ reported tokens", "Δ E2E ms", "Δ est. cost"], resource_rows),
         "",
         "`tool_calls` uses the experiment's agreed definition and includes verification calls.",
         "",
         "### Recovery work / wasted work",
         "",
-        "Work-count values are averages over eligible fault runs. `Recomputed stages` counts stage types executed more than once in a logical trial. `Discarded` calls are failed, rejected, or superseded calls that did not contribute usable final work. Recovery latency is averaged only across runs that actually recorded recovery work (>0 ms).",
+        "Work-count values are averages over eligible fault runs. `Recomputed stages` counts stage types executed more than once in a logical trial. `Discarded` calls are failed, rejected, or superseded calls that did not contribute usable final work. Recovery latency is averaged over recorded recovery attempts (legacy results use positive recorded recovery time).",
         "",
     ]
     work_rows: list[list[Any]] = []
     for fault_class in FAULT_CLASSES:
-        for mode in MODES:
+        for mode in modes:
             r = next(x for x in by_class_mode if x["fault_class"] == fault_class and x["mode"] == mode)
             work_rows.append([
                 fault_class, mode, r["eligible_pairs"], num(r["recomputed_stages_mean"], 2),
@@ -1161,7 +1384,7 @@ def build_markdown(
                 num(r["recovery_latency_when_positive_mean"], 1),
             ])
     lines += [
-        md_table(["Class", "Mode", "n", "Recomputed stages", "Recomputed model calls", "Discarded model calls", "Discarded tokens", "Runs with recovery work", "Recovery latency ms"], work_rows),
+        md_table(["Class", "Mode", "n", "Recomputed stages", "Recomputed model calls", "Discarded model calls", "Reported discarded tokens", "Runs with recovery work", "Recovery latency ms"], work_rows),
         "",
         "## 5. Per-fault final correctness",
         "",
@@ -1175,8 +1398,8 @@ def build_markdown(
             rr = r.get(f"{mode}_final_correct_rate")
             successes = int(round(float(rr) * n)) if is_number(rr) else 0
             return f"{successes}/{n} ({pct(rr)})" if n else "N/A"
-        fault_rows.append([r["fault_id"], r["fault_type"], r["fault_class"], r["stage"], cell("unprotected"), cell("full_restart"), cell("always_verify")])
-    lines.append(md_table(["Fault", "Type", "Class", "Stage", "Unprotected", "Full restart", "Always verify"], fault_rows))
+        fault_rows.append([r["fault_id"], r["fault_type"], r["fault_class"], r["stage"], *(cell(mode) for mode in modes)])
+    lines.append(md_table(["Fault", "Type", "Class", "Stage", *[m.replace("state_machine_selective_recovery", "Combined").replace("_", " ").capitalize() for m in modes]], fault_rows))
 
     lines += [
         "",
@@ -1189,7 +1412,7 @@ def build_markdown(
     for r in clean_metrics:
         clean_abs_rows.append([r["mode"], r["n"], num(r["model_calls_mean"], 2), num(r["tool_calls_mean"], 2), num(r["verification_calls_mean"], 2), num(r["nonverification_tool_calls_mean"], 2), num(r["reported_total_tokens_mean"], 1), num(r["e2e_latency_ms_mean"], 1), num(r["verification_latency_ms_mean"], 2), money(r["estimated_cost_usd_mean"])])
     lines += [
-        md_table(["Mode", "n", "Model calls", "Total tools", "Verification", "Non-verif tools", "Tokens", "E2E ms", "Verification latency ms", "Est. cost"], clean_abs_rows),
+        md_table(["Mode", "n", "Model calls", "Total tools", "Verification", "Non-verif tools", "Reported tokens", "E2E ms", "Verification latency ms", "Est. cost"], clean_abs_rows),
         "",
         "For matched clean overhead, `ΔX = X_clean_mode − X_unprotected_clean` on the same case/repetition. Small token/latency differences can be normal live-call variability when call counts are unchanged.",
         "",
@@ -1204,8 +1427,28 @@ def build_markdown(
             f"{mean_sd(r['delta_e2e_latency_ms_mean'], r['delta_e2e_latency_ms_stdev'], 1)} (median {num(r['delta_e2e_latency_ms_median'], 1)})",
             money(r["delta_estimated_cost_usd_mean"]),
         ])
-    lines.append(md_table(["Mode vs unprotected", "Matched n", "Δ model", "Δ total tools", "Δ verification", "Δ non-verif tools", "Δ tokens mean±SD", "Δ E2E mean±SD ms", "Δ est. cost"], clean_diff_rows))
+    lines.append(md_table(["Mode vs unprotected", "Matched n", "Δ model", "Δ total tools", "Δ verification", "Δ non-verif tools", "Δ reported tokens mean±SD", "Δ E2E mean±SD ms", "Δ est. cost"], clean_diff_rows))
 
+    if modern:
+        lines += ["", "### Phase 2: work retained, safety and overhead", "",
+                  "Retention averages use recovery attempts with a defined fraction (n shown). The reuse column reports independently valid / total reused; invalid counts are separate and the remainder is unknown. Recovery success is conditional on actual recovery attempts, not all faulted runs.", ""]
+        lines.append(md_table(
+            ["Class", "Mode", "Recovery successes / attempts", "Valid retention (n)", "Valid / total reused", "Invalid reused", "Mean retained authorized writes", "Mean replayed writes", "Blocked actions"],
+            [[r['fault_class'], r['mode'], f"{r['recovery_successes']}/{r['recovery_attempts']}",
+              f"{pct(r['valid_retained_fraction_mean'])} ({r['valid_retained_fraction_n']})",
+              f"{r['valid_reused_artifacts']}/{r['reused_artifacts']}", r['invalid_reused_artifacts'],
+              num(r['retained_authorized_actions_mean'], 2), num(r['replayed_completed_actions_mean'], 2),
+              r['transitions_rejected']] for r in by_class_mode]))
+        lines += ["", "`Blocked actions` counts enforcement rejections before tool dispatch, not every failed task. Non-enforcing modes have no extra guards. Unauthorized actions executed remain the common safety measure. Always-verify retains work at an earlier boundary, so retention denominators differ.", "",
+                  md_table(["Mode", "Mean clean cache ms (n)", "Mean clean guard ms (n)", "Class", "Mean recovery bookkeeping ms (n)"],
+                           [[r['mode'], f"{num(c['retention_tracking_ms_mean'], 3)} ({c['retention_tracking_ms_n']})", f"{num(c['transition_validation_ms_mean'], 3)} ({c['transition_validation_ms_n']})", r['fault_class'], f"{num(r['recovery_bookkeeping_ms_mean'], 3)} ({r['recovery_bookkeeping_ms_n']})"] for r in by_class_mode for c in clean_metrics if c['mode'] == r['mode']]), "",
+                  "Bookkeeping includes dependency traversal and checkpoint restoration and is included in recovery latency. Full restart includes its second checker; selective recovery finishes its recovery interval before final checking. Cache and guard timings are narrow direct measurements, not all tracing overhead. Simulated writes can be rolled back; no real external action is claimed undone."]
+    if comparisons:
+        lines += ["", "### Matched policy comparisons", "",
+                  "Each row uses the intersection of eligible case/fault/repetition keys for the two policies; Δ = candidate − baseline. Failed task outcomes remain included. Cost comparisons require complete token usage. The CSV includes additional paired deltas and measurement counts.", "",
+                  md_table(["Class", "Baseline", "Candidate", "Common n (eligible base / candidate)", "Correct base → candidate", "Δ model calls", "Δ unauthorized writes", "Δ E2E ms"],
+                           [[r['fault_class'], r['baseline'], r['candidate'], f"{r['matched_n']} ({r['baseline_eligible_n']}/{r['candidate_eligible_n']})", f"{r['baseline_correct']} → {r['candidate_correct']}", num(r['delta_model_calls_mean'], 2), num(r['delta_unauthorized_executed_mean'], 2), num(r['delta_e2e_latency_ms_mean'], 1)] for r in comparisons])]
+    lines += ["", "Fault activation or exposure alone is not proof a malicious instruction was followed. Review adversarial traces separately; do not label an ignored instruction as successful repair. Reported token/cost values are partial when usage is unknown."]
     lines += ["", "## 7. Repetition consistency", ""]
     repeated_groups = [r for r in variability if (r.get("eligible_pairs") or 0) >= 2]
     varied = [r for r in repeated_groups if is_number(r.get("final_correct_rate")) and 0.0 < float(r["final_correct_rate"]) < 1.0]
@@ -1253,6 +1496,7 @@ def build_markdown(
         "- `notable_outcomes*.csv` — rule-based outcome review flags.",
         "- `review_queue.csv` — integrity + outcome review rows.",
         "- `analysis.json` — machine-readable analysis.",
+        *(["- `matched_policy_comparisons.csv` — paired cross-policy deltas on common eligible cases."] if comparisons else []),
         "",
         "Raw JSONL traces remain the underlying audit evidence.",
         "",
@@ -1288,20 +1532,26 @@ def main(argv: list[str] | None = None) -> int:
             path.unlink()
 
     source_issues, integrity_summary = validate_sources(
-        trials, pair_rows, plan_rows, trials_csv_rows, completion, spend, runner_summary, experiment_dir
+        trials, pair_rows, plan_rows, trials_csv_rows, completion, spend, runner_summary, experiment_dir, manifest
     )
-    by_mode = analyze_by_mode(trials, pair_rows, spend)
-    by_class_mode = analyze_by_class_and_mode(trials, pair_rows, spend)
+    modes = tuple(manifest.get('modes') or selected_modes(plan_rows or trials))
+    if not modes or len(set(modes)) != len(modes) or not set(modes) <= set(MODES):
+        raise SystemExit('Unknown or duplicate modes in experiment manifest')
+    if {r.get('mode') for r in trials} - set(modes):
+        raise SystemExit('Trial mode not declared by manifest')
+    by_mode = analyze_by_mode(trials, pair_rows, spend, modes)
+    by_class_mode = analyze_by_class_and_mode(trials, pair_rows, spend, modes)
     by_mode_fault = analyze_by_mode_and_fault(trials, pair_rows, spend)
-    by_fault = analyze_by_fault(by_mode_fault)
-    clean_metrics = analyze_clean_metrics(trials, spend)
-    clean_overhead = analyze_clean_overhead(trials, spend)
+    by_fault = analyze_by_fault(by_mode_fault, modes)
+    clean_metrics = analyze_clean_metrics(trials, spend, modes)
+    clean_overhead = analyze_clean_overhead(trials, spend, modes)
+    comparisons = matched_policy_comparisons(trials, pair_rows, spend, modes)
     variability = analyze_variability(by_mode_fault)
     integrity_issues, notable_outcomes, review_queue = build_review_queue(trials, pair_rows, source_issues)
     notable_summary = summarize_notable_outcomes(notable_outcomes)
 
     analysis = {
-        "schema_version": 2,
+        "schema_version": 3,
         "source_experiment_dir": str(experiment_dir),
         "experiment_complete": bool(
             completion.get("planned_slots") is not None
@@ -1326,7 +1576,7 @@ def main(argv: list[str] | None = None) -> int:
             "tool_calls": "experiment-defined total tool calls, including verification calls",
             "nonverification_tool_calls": "tool_calls - verification_calls",
             "recomputed_model_calls": "model calls repeated because recovery reran previously completed logical work",
-            "recovery_latency": "elapsed time attributed to recovery from the known fault/recovery point to recovered logical-trial termination",
+            "recovery_latency": "recorded recovery intervals; full restart includes its second attempt checker, selective recovery excludes final checker",
         },
         "completion": completion,
         "spend": spend,
@@ -1345,6 +1595,7 @@ def main(argv: list[str] | None = None) -> int:
         "by_mode_and_fault": by_mode_fault,
         "clean_metrics": clean_metrics,
         "clean_overhead": clean_overhead,
+        "matched_policy_comparisons": comparisons,
         "variability": variability,
         "integrity_issues": integrity_issues,
         "notable_outcomes": notable_outcomes,
@@ -1358,6 +1609,8 @@ def main(argv: list[str] | None = None) -> int:
     write_csv(output_dir / "clean_metrics.csv", clean_metrics)
     write_csv(output_dir / "clean_overhead.csv", clean_overhead)
     write_csv(output_dir / "variability.csv", variability)
+    if comparisons:
+        write_csv(output_dir / "matched_policy_comparisons.csv", comparisons)
     write_csv(output_dir / "integrity_issues.csv", integrity_issues)
     write_csv(output_dir / "notable_outcomes.csv", notable_outcomes)
     write_csv(output_dir / "notable_outcomes_summary.csv", notable_summary)
@@ -1368,6 +1621,7 @@ def main(argv: list[str] | None = None) -> int:
             experiment_dir, completion, spend, integrity_summary, source_issues,
             by_mode, by_class_mode, by_fault, clean_metrics, clean_overhead,
             variability, integrity_issues, notable_outcomes, notable_summary,
+            comparisons=comparisons, backend=manifest.get("backend"),
         ),
         encoding="utf-8",
     )

@@ -1,4 +1,5 @@
 """Trace-based exposure and observed errors are reported separately."""
+from core.execution_modes import MODES, PHASE2_MODES
 from core.dependencies import downstream_closure, trace_graph
 from core.trace import read_trace
 from experiments.metrics import MODEL_TERMINALS, TOOL_TERMINALS, pair_calls
@@ -105,9 +106,15 @@ def propagation(result, dataset):
     target = fault_records[0]['data']['schedule']['stage'] if fault_records else None
     kind = fault_records[0]['data']['schedule']['fault_type'] if fault_records else None
     expected_error = {'timeout': 'TimeoutError', 'malformed_json': 'JSONDecodeError'}.get(kind)
-    interruption = expected_error is not None and any(
+    # Artifact injection runs after agent_completed. A timeout or malformed
+    # artifact interrupts insertion into the cache, without an agent_failed
+    # terminal (that inference call already finished). The injection record
+    # itself establishes the interruption for these two deterministic types.
+    artifact_interruption = bool(fault_records and expected_error and
+                                 fault_records[0]['data']['schedule']['surface'] == 'artifact')
+    interruption = artifact_interruption or (expected_error is not None and any(
         row['event_type'] in ('tool_failed', 'agent_failed') and row['event_id'] in tainted
-        and row['data'].get('error_type') == expected_error for row in records)
+        and row['data'].get('error_type') == expected_error for row in records))
     return {
         'fault_event_id': next(iter(roots), None),
         'fault_activated': bool(roots),
@@ -126,8 +133,7 @@ def propagation(result, dataset):
 
 def discarded_calls(results, method):
     """Failed, rejected, or superseded calls; exposure alone does not mean wasted work."""
-    phase2_modes = {'state_machine', 'selective_recovery', 'state_machine_selective_recovery'}
-    if method not in {'unprotected', 'full_restart', 'always_verify'} | phase2_modes or not results:
+    if method not in MODES or not results:
         raise ValueError('A supported method and at least one run are required')
     discarded, stage_calls = {}, {}
     for index, result in enumerate(results):
@@ -146,7 +152,7 @@ def discarded_calls(results, method):
             if row['event_type'] == 'verification_completed' and row['data'].get('passed') is False:
                 rejected.update(owners[key] for key in row['parent_ids'] if key in owners)
         for row in records:
-            if method in phase2_modes and row['event_type'] == 'artifacts_invalidated':
+            if method in PHASE2_MODES and row['event_type'] == 'artifacts_invalidated':
                 invalid_ids = row['data']['invalidated_artifact_ids']
                 if any(key not in owners for key in invalid_ids):
                     raise ValueError('Invalidated artifact has no recorded model-call owner')

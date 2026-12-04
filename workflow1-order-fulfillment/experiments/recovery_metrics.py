@@ -9,13 +9,20 @@ from collections import Counter
 import math
 
 from core.dependencies import downstream_closure, trace_graph
+from core.execution_modes import MODES, ENFORCEMENT_MODES, PHASE2_MODES, SELECTIVE_MODES
 from core.trace import read_trace
 from .metrics import _sum_latency, summarize_trace
 
-SELECTIVE_MODES = {'selective_recovery', 'state_machine_selective_recovery'}
-ENFORCEMENT_MODES = {'state_machine', 'state_machine_selective_recovery'}
-PHASE2_MODES = SELECTIVE_MODES | ENFORCEMENT_MODES
-MODES = {'unprotected', 'full_restart', 'always_verify'} | PHASE2_MODES
+# Stable export schema: these are the 17 agreed Step 7 measurements.
+RECOVERY_FIELDS = (
+    'execution_pass_count', 'recovery_attempted', 'recovery_succeeded',
+    'recovery_latency_ms', 'artifacts_before_recovery', 'invalidated_artifacts',
+    'retained_artifacts', 'reused_artifacts', 'valid_reused_artifacts',
+    'invalid_reused_artifacts', 'valid_retained_fraction',
+    'retained_authorized_actions', 'replayed_completed_actions',
+    'transitions_rejected', 'transition_validation_ms',
+    'retention_tracking_ms', 'recovery_bookkeeping_ms',
+)
 
 
 def _events(records, *kinds):

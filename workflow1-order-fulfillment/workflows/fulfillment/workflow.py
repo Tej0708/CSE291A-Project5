@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 
 from core.artifact import artifact_source, tool_event_source
 from core.budget import RunBudget
+from core.execution_modes import BASELINE_MODES, PHASE2_MODES
 from core.model_client import INFRASTRUCTURE_ERRORS
 from core.trace import TraceLogger
 from core.workflow import CheckResult, Workflow, WorkflowResult
@@ -33,10 +34,10 @@ class FulfillmentWorkflow(Workflow):
 
     def run(self, task_id: str, *, fault: FaultSpec | None = None,
             mode: str = 'unprotected', budget: RunBudget | None = None) -> WorkflowResult:
-        if mode in ('selective_recovery', 'state_machine', 'state_machine_selective_recovery'):
+        if mode in PHASE2_MODES:
             from .workflow_phase2 import Phase2Runner
             return Phase2Runner(self, task_id, fault=fault, budget=budget, mode=mode).run()
-        if mode not in ('unprotected', 'full_restart', 'always_verify'):
+        if mode not in BASELINE_MODES:
             raise ValueError(f'Unknown execution mode: {mode}')
         budget = budget or RunBudget()
         first = self._run_attempt(task_id, fault=fault, mode=mode, budget=budget)

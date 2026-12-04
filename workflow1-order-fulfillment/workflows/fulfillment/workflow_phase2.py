@@ -11,6 +11,7 @@ from time import perf_counter
 
 from core.artifact import AgentArtifact, artifact_source, tool_event_source
 from core.budget import RunBudget
+from core.execution_modes import ENFORCEMENT_MODES, PHASE2_MODES, SELECTIVE_MODES
 from core.trace import TraceLogger
 from core.workflow import CheckResult, WorkflowResult
 from .checker import assess_run
@@ -21,11 +22,6 @@ from .state_machine import (FulfillmentStateMachine, IncompleteFulfillmentError,
                             StateTransitionRejected, TERMINAL_PHASES)
 from .tools import FulfillmentTools
 from .validation import differences, reference_artifacts
-
-
-SELECTIVE_MODES = {'selective_recovery', 'state_machine_selective_recovery'}
-ENFORCEMENT_MODES = {'state_machine', 'state_machine_selective_recovery'}
-PHASE2_MODES = SELECTIVE_MODES | ENFORCEMENT_MODES
 
 
 class Phase2Runner:

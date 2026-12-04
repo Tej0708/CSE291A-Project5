@@ -2,7 +2,8 @@
 
 `summarize_recovery(result, mode)` returns 17 fields for a finished logical
 trial. It complements existing `summarize_trace`, `propagation` and
-`discarded_calls` measurements. Step 8 will integrate these into the runner.
+`discarded_calls` measurements. `compare_recovery.trial()` exports these fields directly into
+trial JSONL/CSV; the analyzer aggregates selected report-level measurements.
 
 ## Recovery execution (4 fields)
 
@@ -76,7 +77,7 @@ trial. It complements existing `summarize_trace`, `propagation` and
   can assess overall incremental overhead with inference variability.
   Missing instrumentation/interrupted bookkeeping is null, not zero.
 
-## Existing measurements to preserve in Step 8
+## Existing measurements preserved by the evaluation runner
 
 Task/full correctness, fault activation and propagation, unauthorized actions
 (attempted/dispatched/executed), E2E latency, model/tool/verification calls,
