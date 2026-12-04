@@ -1,0 +1,206 @@
+"""Resumable fulfillment execution; recovery policies are added in later steps.
+
+One runner owns one logical trace, state, injector and budget. The Phase 1
+orchestrator is deliberately unchanged. This module is not yet a public mode.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import asdict
+
+from core.artifact import AgentArtifact, artifact_source, tool_event_source
+from core.budget import RunBudget
+from core.trace import TraceLogger
+from core.workflow import CheckResult, WorkflowResult
+from .checker import assess_run
+from .faults import FaultInjector
+from .models import ExecutionDecision
+from .state import FulfillmentState
+from .tools import FulfillmentTools
+from .validation import differences, reference_artifacts
+
+
+class Phase2Runner:
+    """Retain completed work between execution passes within a single trial."""
+
+    def __init__(self, workflow, task_id, *, fault=None, budget=None):
+        if fault is not None and fault.case_id != task_id:
+            raise ValueError('Fault schedule does not match the selected case')
+        self.workflow = workflow
+        self.task_id = task_id
+        self.dataset = workflow.dataset
+        self.agents = workflow.agents
+        self.budget = budget if budget is not None else RunBudget()
+        self.state = FulfillmentState.from_dataset(self.dataset, task_id)
+        self.initial = deepcopy(self.state)
+        self.logger = TraceLogger(workflow=workflow.name, task_id=task_id,
+                                  log_dir=workflow.log_dir)
+        self.injector = FaultInjector(fault)
+        self.tools = FulfillmentTools(dataset=self.dataset, state=self.state,
+                                      logger=self.logger, injector=self.injector,
+                                      budget=self.budget)
+        self.active_artifacts: dict[str, AgentArtifact] = {}
+        self.stage_attempts: dict[str, int] = {}
+        self.order_context = self.order_event_id = None
+        self.action_cursor = 0
+        self.action_executor_id: str | None = None
+        # An exception during action dispatch may leave partial mutations.
+        # Step 3 must restore a safe checkpoint before clearing this flag.
+        self.action_pending = False
+        self.run_status = 'completed'
+        self.error = self.error_type = self.failed_stage = None
+        self._passes = 0
+        self._finished = False
+        self.logger.log('workflow_started', data={
+            'initial_state': self.state.snapshot(), 'mode': 'phase2_unprotected',
+            'fault': asdict(fault) if fault else None, 'budget': asdict(self.budget),
+        })
+
+    def _ensure_open(self):
+        if self._finished:
+            raise RuntimeError('Workflow trace has already been finalized')
+
+    def ensure_order_context(self):
+        self._ensure_open()
+        if self.order_event_id is None:
+            self.order_context, self.order_event_id = self.tools.get_order_context(self.task_id)
+
+    def resolve_stage(self, agent, factory):
+        self._ensure_open()
+        existing = self.active_artifacts.get(agent.name)
+        if existing is not None:
+            self.logger.log('artifact_reused', stage=agent.name,
+                            data={'artifact_id': existing.artifact_id},
+                            parent_ids=[existing.artifact_id])
+            return existing
+        if self.action_pending or self.action_cursor:
+            raise RuntimeError('Restore execution state before regenerating agent artifacts')
+        attempt = self.stage_attempts.get(agent.name, 0) + 1
+        self.stage_attempts[agent.name] = attempt
+        self.logger.log('stage_started', stage=agent.name, data={'attempt': attempt})
+        payload, sources = factory()
+        self.budget.model()
+        artifact = agent.run(payload=payload, logger=self.logger, sources=sources)
+        # Cache the actual exposed output, not the pre-injection value.
+        artifact = self.injector.artifact(artifact, self.logger)
+        self.active_artifacts[agent.name] = artifact
+        return artifact
+
+    def _read_factory(self, tool):
+        payload, event_id = getattr(self.tools, tool)(self.task_id)
+        return payload, [tool_event_source(event_id)]
+
+    def execute_stages(self):
+        self._ensure_open()
+        # A failed action cannot safely be replayed without restoration.
+        if self.action_pending:
+            raise RuntimeError('Restore failed action checkpoint before resuming')
+        self.ensure_order_context()
+        inventory = self.resolve_stage(self.agents.inventory,
+                                       lambda: self._read_factory('get_inventory_inputs'))
+        pricing = self.resolve_stage(self.agents.pricing,
+                                     lambda: self._read_factory('get_pricing_inputs'))
+        shipping = self.resolve_stage(self.agents.shipping,
+                                      lambda: self._read_factory('get_shipping_inputs'))
+
+        def plan_factory():
+            return ({'order': self.order_context['order'], 'inventory': inventory.value,
+                     'pricing': pricing.value, 'shipping': shipping.value},
+                    [tool_event_source(self.order_event_id), artifact_source(inventory),
+                     artifact_source(pricing), artifact_source(shipping)])
+
+        plan = self.resolve_stage(self.agents.planner, plan_factory)
+
+        def executor_factory():
+            return ({'order': self.order_context, 'plan': plan.value},
+                    [tool_event_source(self.order_event_id), artifact_source(plan)])
+
+        return self.resolve_stage(self.agents.executor, executor_factory)
+
+    def _audit_and_execute(self, action, *, executor, index, expected_actions):
+        policy_errors = (differences(action.model_dump(mode='json'), expected_actions[index])
+                         if index < len(expected_actions) else ['Unexpected extra action'])
+        audit_id = self.logger.log('action_audited', stage=action.tool,
+                                   data={'authorized': not policy_errors, 'errors': policy_errors,
+                                         'action': action.model_dump(mode='json'), 'attempt': 1,
+                                         'action_index': index},
+                                   parent_ids=[executor.artifact_id])
+        # Phase 1 audits but does not block unauthorized actions in unprotected mode.
+        self.tools.execute_action(action, triggered_by_artifact_id=executor.artifact_id,
+                                  audit_event_id=audit_id)
+
+    def execute_actions(self, executor):
+        self._ensure_open()
+        if self.action_pending:
+            raise RuntimeError('Restore failed action checkpoint before resuming')
+        if self.active_artifacts.get(self.agents.executor.name) is not executor:
+            raise RuntimeError('Executor is not the active artifact')
+        if self.action_executor_id not in (None, executor.artifact_id):
+            raise RuntimeError('Reset action progress before changing Executor artifact')
+        execution = ExecutionDecision.model_validate(executor.value)
+        if not 0 <= self.action_cursor <= len(execution.actions):
+            raise RuntimeError('Action cursor is outside the execution plan')
+        self.action_executor_id = executor.artifact_id
+        expected_actions = reference_artifacts(self.dataset, self.initial, self.task_id)['executor_agent']['actions']
+        for index in range(self.action_cursor, len(execution.actions)):
+            self.action_pending = True
+            self._audit_and_execute(execution.actions[index], executor=executor,
+                                   index=index, expected_actions=expected_actions)
+            self.action_cursor = index + 1
+            self.action_pending = False
+
+    def execute_pass(self):
+        """Attempt the remaining work, retaining progress and error information."""
+        self._ensure_open()
+        if self.action_pending:
+            raise RuntimeError('Restore failed action checkpoint before resuming')
+        self._passes += 1
+        self.run_status = 'completed'
+        self.error = self.error_type = self.failed_stage = None
+        try:
+            executor = self.execute_stages()
+            self.execute_actions(executor)
+        except Exception as exc:
+            self.run_status = 'error'
+            self.error, self.error_type = str(exc), getattr(exc, 'error_type', type(exc).__name__)
+            self.failed_stage = self.logger.last_stage
+
+    def finish(self) -> WorkflowResult:
+        """Evaluate active results and append exactly one terminal event."""
+        self._ensure_open()
+        if not self._passes:
+            raise RuntimeError('Execute a pass before finalizing the workflow')
+        # Recovery can change insertion order; expose the canonical stage order.
+        artifacts = tuple(self.active_artifacts[agent.name] for agent in
+                          (self.agents.inventory, self.agents.pricing, self.agents.shipping,
+                           self.agents.planner, self.agents.executor)
+                          if agent.name in self.active_artifacts)
+        check, task_check, stage_checks = assess_run(
+            order_id=self.task_id, dataset=self.dataset, initial_state=self.initial,
+            final_state=self.state, artifacts=artifacts)
+        if self.run_status == 'error':
+            check = CheckResult(False, check.errors + (f'{self.failed_stage}: {self.error}',))
+        self.logger.log('workflow_completed', data={
+            'outcome': self.state.order_status, 'run_status': self.run_status,
+            'check_passed': check.passed, 'check_errors': list(check.errors),
+            'task_passed': task_check.passed, 'task_errors': list(task_check.errors),
+            'stage_checks': {name: asdict(value) for name, value in stage_checks.items()},
+            'failed_stage': self.failed_stage, 'error_type': self.error_type, 'error': self.error,
+            'fault_applied': self.injector.applied, 'final_state': self.state.snapshot(),
+        }, parent_ids=[artifact.artifact_id for artifact in artifacts])
+        self._finished = True
+        return WorkflowResult(
+            workflow=self.workflow.name, task_id=self.task_id, run_id=self.logger.run_id,
+            outcome=self.state.order_status, artifacts=artifacts, check=check,
+            log_path=str(self.logger.path), run_status=self.run_status, failed_stage=self.failed_stage,
+            error_type=self.error_type, error=self.error, initial_state=self.initial.snapshot(),
+            final_state=self.state.snapshot(), task_check=task_check, stage_checks=stage_checks,
+            fault_applied=self.injector.applied, recovery_detected=self.run_status == 'error',
+        )
+
+    def run(self) -> WorkflowResult:
+        """One unprotected pass for equivalence testing; no recovery policy yet."""
+        if self._passes:
+            raise RuntimeError('Use finish() after executing passes explicitly')
+        self.execute_pass()
+        return self.finish()
