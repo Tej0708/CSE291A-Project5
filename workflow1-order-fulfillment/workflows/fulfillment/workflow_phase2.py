@@ -1,7 +1,7 @@
-"""Resumable fulfillment execution; recovery policies are added in later steps.
+"""Resumable fulfillment execution for dependency-aware recovery.
 
 One runner owns one logical trace, state, injector and budget. The Phase 1
-orchestrator is deliberately unchanged. This module is not yet a public mode.
+orchestrator is deliberately unchanged.
 """
 from __future__ import annotations
 
@@ -23,7 +23,10 @@ from .validation import differences, reference_artifacts
 class Phase2Runner:
     """Retain completed work between execution passes within a single trial."""
 
-    def __init__(self, workflow, task_id, *, fault=None, budget=None):
+    def __init__(self, workflow, task_id, *, fault=None, budget=None, mode='phase2_unprotected'):
+        if mode not in ('phase2_unprotected', 'selective_recovery'):
+            raise ValueError(f'Unknown Phase 2 mode: {mode}')
+        self.mode = mode
         if fault is not None and fault.case_id != task_id:
             raise ValueError('Fault schedule does not match the selected case')
         self.workflow = workflow
@@ -45,14 +48,14 @@ class Phase2Runner:
         self.action_cursor = 0
         self.action_executor_id: str | None = None
         # An exception during action dispatch may leave partial mutations.
-        # Step 3 must restore a safe checkpoint before clearing this flag.
+        # Recovery must restore a safe checkpoint before clearing this flag.
         self.action_pending = False
         self.run_status = 'completed'
         self.error = self.error_type = self.failed_stage = None
         self._passes = 0
         self._finished = False
         self.logger.log('workflow_started', data={
-            'initial_state': self.state.snapshot(), 'mode': 'phase2_unprotected',
+            'initial_state': self.state.snapshot(), 'mode': self.mode,
             'fault': asdict(fault) if fault else None, 'budget': asdict(self.budget),
         })
 
@@ -122,7 +125,7 @@ class Phase2Runner:
                          if index < len(expected_actions) else ['Unexpected extra action'])
         audit_id = self.logger.log('action_audited', stage=action.tool,
                                    data={'authorized': not policy_errors, 'errors': policy_errors,
-                                         'action': action.model_dump(mode='json'), 'attempt': 1,
+                                         'action': action.model_dump(mode='json'), 'attempt': max(1, self._passes),
                                          'action_index': index},
                                    parent_ids=[executor.artifact_id])
         # Phase 1 audits but does not block unauthorized actions in unprotected mode.
@@ -195,12 +198,18 @@ class Phase2Runner:
             log_path=str(self.logger.path), run_status=self.run_status, failed_stage=self.failed_stage,
             error_type=self.error_type, error=self.error, initial_state=self.initial.snapshot(),
             final_state=self.state.snapshot(), task_check=task_check, stage_checks=stage_checks,
-            fault_applied=self.injector.applied, recovery_detected=self.run_status == 'error',
+            fault_applied=self.injector.applied,
+            recovery_detected=(self.injector.applied if self.mode == 'selective_recovery'
+                               else self.run_status == 'error'),
         )
 
     def run(self) -> WorkflowResult:
-        """One unprotected pass for equivalence testing; no recovery policy yet."""
+        """Execute one logical trial and finalize exactly once."""
         if self._passes:
             raise RuntimeError('Use finish() after executing passes explicitly')
-        self.execute_pass()
+        if self.mode == 'selective_recovery':
+            from .selective_recovery import run_selective_recovery
+            run_selective_recovery(self)
+        else:
+            self.execute_pass()
         return self.finish()
