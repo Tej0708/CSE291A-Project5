@@ -14,7 +14,7 @@ from csa_workflow import services
 from csa_workflow.cost_metrics import summarize
 from csa_workflow.dataset import load_cases
 from csa_workflow.llm import OpenAIClient, load_dotenv
-from csa_workflow.phase2 import Phase2Runner
+from csa_workflow.phase2 import Phase2Runner, DELAYED_NOTIFICATION, STAGE_NOTIFICATION
 from csa_workflow.recovery import RecoveryRunner, RunBudget
 from run_recovery_smoke_pilot import ProviderBoundary, SpendGate, pricing_config, sanity
 from workflow2_phase2 import effective_case, measure as measure_phase2
@@ -27,6 +27,7 @@ POLICIES = {
     'phase1_always_verify': ('historical', 'always_verify'),
     'oracle_unprotected': ('oracle', 'unprotected'),
     'oracle_full_restart': ('oracle', 'full_restart'),
+    'oracle_always_verify': ('oracle', 'always_verify'),
     'oracle_state_machine': ('oracle', 'state_machine'),
     'oracle_selective_recovery': ('oracle', 'selective_recovery'),
     'oracle_combined': ('oracle', 'state_machine_recovery'),
@@ -115,7 +116,7 @@ def prepare(output, *, backend, model=None, base_url=None, temperature=0.0, requ
         'policies': {name: {'group': group, 'mode': mode} for name, (group, mode) in POLICIES.items()},
         'notification_protocol': {
             'historical': 'Original Phase 1 detection; no oracle notification.',
-            'oracle': 'Injected fault identity after one downstream stage when possible.',
+            'oracle': STAGE_NOTIFICATION,
             'comparability': 'Historical versus oracle policies have different notification conditions and orchestration.',
         },
         'run_order': rows, 'expected_run_count': len(rows),
@@ -140,7 +141,8 @@ def _runner(case, policy, client, budget):
     group, mode = POLICIES[policy]
     if group == 'historical':
         return RecoveryRunner(case, mode, client, budget)
-    return Phase2Runner(case, mode, client, budget)
+    return Phase2Runner(case, mode, client, budget,
+                        notification_protocol=STAGE_NOTIFICATION)
 
 
 def execute(manifest_path, output):
@@ -293,6 +295,8 @@ def _measurement(result, case, slot):
     usage = result['metrics']['provider_usage']
     return {
         **slot, 'group': POLICIES[slot['policy']][0], 'status': result['status'],
+        'notification_protocol': (result.get('notification_protocol', DELAYED_NOTIFICATION)
+                                  if result.get('profile') == 'support-phase2-v1' else 'historical'),
         'fault_activated': result['actual_mutation_count'] > 0,
         'fault_notified': bool(result.get('fault_notification')),
         'expected_issue_coverage': coverage, 'all_issues_resolved': resolved,
@@ -393,14 +397,17 @@ def analyze(run_dir, output, reviews=None):
                      and isinstance(baseline.get(metric), (int, float)) else None)
             for metric in ('model_calls', 'tool_calls', 'verification_calls', 'total_tokens',
                            'e2e_latency_ms', 'recovery_latency_ms')}
-        if row['policy'] == 'oracle_combined':
+        if row['policy'] in ('oracle_combined', 'oracle_selective_recovery'):
             comparisons = {}
-            for policy in POLICIES:
-                if policy == 'oracle_combined':
+            for policy in manifest['policies']:
+                if policy == row['policy']:
                     continue
                 other = index.get((row['case_id'], row['repetition'], policy))
                 comparisons[policy] = {
-                    'notification_conditions_match': POLICIES[policy][0] == 'oracle',
+                    'notification_conditions_match': (
+                        row.get('notification_protocol') == other.get('notification_protocol')
+                        if other and row.get('notification_protocol') is not None
+                        and other.get('notification_protocol') is not None else None),
                     'baseline_status': other.get('status') if other else None,
                     'baseline_answer_quality': other.get('answer_quality') if other else None,
                     'baseline_task_correct': other.get('task_correct') if other else None,
@@ -422,7 +429,7 @@ def analyze(run_dir, output, reviews=None):
     output.mkdir(parents=True, exist_ok=False)
     write(output / 'measurements.json', rows)
     aggregates = {}
-    for policy in POLICIES:
+    for policy in manifest['policies']:
         subset = [r for r in rows if r['policy'] == policy]
         reviewed = [r for r in subset if r.get('recovery_success') is not None]
         reviewed_tasks = [r for r in subset if r.get('task_correct') is not None]

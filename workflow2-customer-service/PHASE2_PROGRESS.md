@@ -8,12 +8,14 @@ its experiments. Other development revisions are not pooled with it.
 ## Current decision: existing results only
 
 For now, use the saved results only. No new deterministic comparison runs or
-live API experiments are planned under the current scope.
+live API experiments are included in the current implementation step.
 
 - **Available now:** the 400-run development comparison below, the explanation
   of BASE-0036 failures, and the saved shared-state restoration trace.
-- **Deferred:** implementing and running the matched verification baseline.
-  There are no results for that baseline in this comparison, so its performance
+- **Code ready; experiment deferred:** Phase 2 now includes `always_verify`
+  with the shared `stage_boundary_v2` protocol. See
+  [PHASE2_VERIFICATION.md](PHASE2_VERIFICATION.md) for implementation details.
+  There are no results for that baseline in this saved comparison, so its performance
   remains unknown. Historical `phase1_always_verify` results do not close the
   gap because their notification conditions differ.
 - **Still pending:** independent answer-quality review of the saved outputs.
@@ -111,15 +113,16 @@ recovery; replaying model calls cannot be counted as undoing them.
 
 - The existing Phase 2 full-restart and selective policies share delayed fault
   notification and dispatch budgets. Historical `phase1_always_verify` uses a
-  different orchestrator and detection protocol. A matched verification
-  baseline and its results are still needed but deferred under the current
-  existing-results-only decision; `state_machine` is not silently substituted
-  for the original verification baseline.
+  different orchestrator and detection protocol. The matched verification
+  baseline code is now available, but comparison runs remain deferred. All
+  participating Phase 2 arms must be run together under `stage_boundary_v2` in
+  a new experiment; do not merge those measurements into the old table.
+  `state_machine` is not substituted for the verification baseline.
 - Independently review final answers with the existing review template and
   rubric. Automated structural checks and this audit are not human approval.
 - Keep classification failures, skipped/nonactivated faults, and unreviewed
   answers explicit when reporting correctness and recovery rates.
 
-Validation during this audit: `python -m unittest test_phase2 test_workflow2_comparison -q`
+Validation during the original saved-result audit: `python -m unittest test_phase2 test_workflow2_comparison -q`
 passed 11 tests. These tests use deterministic/scripted clients, not paid API
 experiments. No saved experimental results or human labels were modified.
