@@ -3,6 +3,7 @@
 Current Phase 2 status and analysis of the saved development results:
 [PHASE2_PROGRESS.md](PHASE2_PROGRESS.md). Includes the comparison table,
 failure explanation, shared-state restoration example, and remaining gaps.
+The next small comparison is [prepared but not executed](comparison18_v1/PLAN.md).
 
 A multi-agent customer-support workflow used to study how faults propagate
 through agent-to-agent handoffs and how different recovery strategies respond.
@@ -233,6 +234,11 @@ applies when one is supplied.
 ```
 
 The model-backed manifest is executed with the same `execute` command. Use
+`--allow-provider-calls` only after live execution is authorized; without this
+flag a model-backed run is refused before loading credentials or creating output.
+Use `preflight --manifest <manifest.json>` to check the plan without provider
+calls. Preparation also accepts repeatable `--policy` and `--scenario` selectors;
+omitting them retains the full comparison. Use
 `--split test --allow-heldout` only after development testing. Runs preserve
 failed and partial slots; execution stops on provider, budget or logging
 errors and never automatically resumes or replays a run. Analysis exports

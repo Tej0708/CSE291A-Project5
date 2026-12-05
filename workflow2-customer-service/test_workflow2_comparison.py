@@ -81,7 +81,7 @@ class ComparisonTests(unittest.TestCase):
             fake_client = client(sdk)
             with patch('workflow2_comparison.OpenAIClient', return_value=fake_client), \
                     patch('workflow2_comparison.load_dotenv'):
-                execute(root / 'manifest.json', root / 'runs')
+                execute(root / 'manifest.json', root / 'runs', allow_provider_calls=True)
             self.assertEqual(len(sdk.requests), 1)
             summary = json.loads((root / 'runs/execution_summary.json').read_text())
             self.assertEqual(summary['provider_gate']['provider_requests'], 1)
@@ -105,7 +105,7 @@ class ComparisonTests(unittest.TestCase):
             sdk.base_url = SimpleNamespace(host='example.invalid')
             with patch('workflow2_comparison.OpenAIClient', return_value=client(sdk)), \
                     patch('workflow2_comparison.load_dotenv'):
-                execute(root / 'manifest.json', root / 'runs')
+                execute(root / 'manifest.json', root / 'runs', allow_provider_calls=True)
             rows = analyze(root / 'runs', root / 'analysis')
             self.assertEqual(len(rows), 45)
             self.assertTrue(all(r.get('sanity_passed') for r in rows))

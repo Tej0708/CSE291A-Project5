@@ -10,10 +10,15 @@ its experiments. Other development revisions are not pooled with it.
 For now, use the saved results only. No new deterministic comparison runs or
 live API experiments are included in the current implementation step.
 
+The next 18-run comparison is now prepared offline in
+[comparison18_v1/PLAN.md](comparison18_v1/PLAN.md), with a frozen manifest and
+local preflight. It has not been executed; there are no new comparison results.
+
 - **Available now:** the 400-run development comparison below, the explanation
   of BASE-0036 failures, and the saved shared-state restoration trace.
 - **Code ready; experiment deferred:** Phase 2 now includes `always_verify`
-  with the shared `stage_boundary_v2` protocol. See
+  with the shared `stage_boundary_v2` protocol. The selected 18-slot schedule
+  and request-cap check are ready, but provider execution is not authorized. See
   [PHASE2_VERIFICATION.md](PHASE2_VERIFICATION.md) for implementation details.
   There are no results for that baseline in this saved comparison, so its performance
   remains unknown. Historical `phase1_always_verify` results do not close the
