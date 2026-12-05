@@ -5,6 +5,25 @@ Source revision: `43e4d4f4fabe94c20ee23526aa6300bc43d033f9` on
 This report uses `results/phase2_dev_20261203_final` without changing or rerunning
 its experiments. Other development revisions are not pooled with it.
 
+## Current decision: existing results only
+
+For now, use the saved results only. No new deterministic comparison runs or
+live API experiments are planned under the current scope.
+
+- **Available now:** the 400-run development comparison below, the explanation
+  of BASE-0036 failures, and the saved shared-state restoration trace.
+- **Deferred:** implementing and running the matched verification baseline.
+  There are no results for that baseline in this comparison, so its performance
+  remains unknown. Historical `phase1_always_verify` results do not close the
+  gap because their notification conditions differ.
+- **Still pending:** independent answer-quality review of the saved outputs.
+  Existing UNREVIEWED labels remain unchanged; no semantic recovery success
+  rate is claimed.
+- **Reporting rule:** retain failures and nonactivated faults, preserve the
+  original evidence, and describe the missing comparison as a remaining
+  Phase 2 requirement. Existing-results-only is a scope decision, not evidence
+  that every professor requirement has been fulfilled.
+
 ## Existing results
 
 The saved schedule contains 8 development base cases × 5 conditions × 5 policies
@@ -93,8 +112,9 @@ recovery; replaying model calls cannot be counted as undoing them.
 - The existing Phase 2 full-restart and selective policies share delayed fault
   notification and dispatch budgets. Historical `phase1_always_verify` uses a
   different orchestrator and detection protocol. A matched verification
-  baseline and its results are still needed; `state_machine` is not silently
-  substituted for the original verification baseline.
+  baseline and its results are still needed but deferred under the current
+  existing-results-only decision; `state_machine` is not silently substituted
+  for the original verification baseline.
 - Independently review final answers with the existing review template and
   rubric. Automated structural checks and this audit are not human approval.
 - Keep classification failures, skipped/nonactivated faults, and unreviewed
