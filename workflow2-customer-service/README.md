@@ -1,5 +1,9 @@
 # Workflow 2 — Customer-Service Billing Workflow
 
+Current Phase 2 status and analysis of the saved development results:
+[PHASE2_PROGRESS.md](PHASE2_PROGRESS.md). Includes the comparison table,
+failure explanation, shared-state restoration example, and remaining gaps.
+
 A multi-agent customer-support workflow used to study how faults propagate
 through agent-to-agent handoffs and how different recovery strategies respond.
 It is one of the two workflows in the CSE 291A failure-propagation project; see
