@@ -1,3 +1,5 @@
+> **December 5, 2026 update:** The matched 18-run model comparison is complete and validated. The submission now includes automated answer assessment, all required metric summaries, and the official Phase 2 requirement checklist. Start with [Phase 2 submission](phase2_submission/SUBMISSION.md). Older pending-execution statements below are historical. Raw results are in `results/comparison18_live_20261205_162120`.
+
 # Workflow 2 — Customer-Service Billing Workflow
 
 Current Phase 2 status and analysis of the saved development results:

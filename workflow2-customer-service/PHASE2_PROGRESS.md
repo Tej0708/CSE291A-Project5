@@ -1,3 +1,5 @@
+> **December 5, 2026 update:** The matched 18-run model comparison is complete and validated. The submission now includes automated answer assessment, all required metric summaries, and the official Phase 2 requirement checklist. Start with [Phase 2 submission](phase2_submission/SUBMISSION.md). Older pending-execution statements below are historical. Raw results are in `results/comparison18_live_20261205_162120`.
+
 # Phase 2 progress: existing-result audit
 
 Source revision: `43e4d4f4fabe94c20ee23526aa6300bc43d033f9` on
