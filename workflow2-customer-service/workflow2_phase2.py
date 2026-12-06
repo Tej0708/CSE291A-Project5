@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from csa_workflow.dataset import load_cases
-from csa_workflow.phase2 import POLICIES, run_phase2_case
+from csa_workflow.phase2 import POLICIES, DELAYED_NOTIFICATION, STAGE_NOTIFICATION, run_phase2_case
 from csa_workflow.recovery import RunBudget
 
 ROOT = Path(__file__).resolve().parent
@@ -44,6 +44,7 @@ def measure(result, expected_issues):
             descendants.update(frontier)
     return {
         'case_id': result['case_id'], 'policy': result['mode'],
+        'notification_protocol': result.get('notification_protocol', DELAYED_NOTIFICATION),
         'fault_type': result['fault_type'], 'execution': result['status'],
         'fault_activated': result['actual_mutation_count'] > 0,
         'fault_notified': result['fault_notification'] is not None,
@@ -136,7 +137,7 @@ def analyze_existing(run_dir, output, reviews=None):
     output.mkdir(parents=True, exist_ok=False)
     write(output / 'measurements.json', rows)
     aggregate = {}
-    for policy in POLICIES:
+    for policy in manifest['policies']:
         selected = [r for r in rows if r['policy'] == policy and r['fault_activated']]
         reviewed = [r for r in selected if r['recovery_success'] is not None]
         aggregate[policy] = {'activated_runs': len(selected),
@@ -174,7 +175,7 @@ def run_development(output, repetitions=1, base_ids=None):
                           for p in sources},
         'policies': list(POLICIES), 'case_ids': [c.case_id for c in cases],
         'repetitions': repetitions, 'backend': 'rule',
-        'fault_notification': 'after_one_downstream_stage_when_possible',
+        'fault_notification': STAGE_NOTIFICATION,
         'per_run_budget': asdict(RunBudget()),
         'limitations': ['No live model calls or semantic answer-quality assessment.',
                         'Repeated deterministic runs measure runtime variability, not model variance.'],
@@ -186,7 +187,8 @@ def run_development(output, repetitions=1, base_ids=None):
                 slot = f'{case.case_id}__{policy}__r{repetition}'
                 folder = output / slot
                 folder.mkdir()
-                result = run_phase2_case(case, mode=policy)
+                result = run_phase2_case(case, mode=policy,
+                                         notification_protocol=STAGE_NOTIFICATION)
                 write(folder / 'result.json', result)
                 row = measure(result, case.expected_issues)
                 row.update(slot_id=slot, repetition=repetition)

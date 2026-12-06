@@ -1,0 +1,150 @@
+CURRENT REQUIREMENTS UPDATE: The supplied official screenshot does not require human review.
+See SUBMISSION.md for the authoritative requirement checklist and supplemental metrics.
+The earlier human-review caveat below reflects repository wording, not the official rubric.
+
+PHASE 2 WORKFLOW 2 — FINAL EVIDENCE SUMMARY
+Prepared December 5, 2026. Scope: repository-defined requirements, not an
+independently supplied course rubric. Review provenance: Codex automated
+assessment; no human validation and no additional model API calls.
+
+1. Implementation and requirement coverage
+
+The Phase 2 runner implements issue-state transitions, artifact dependencies,
+fault notification, selective invalidation, and restoration of shared issue
+state. Full restart, state-machine enforcement, selective recovery, and the
+combined policy are implemented. A matched always-verify baseline is also
+implemented and has now been exercised with the other two recovery strategies.
+
+Repository requirement -> evidence / status:
+- State-machine and selective recovery implementation: csa_workflow/phase2.py;
+  implemented and covered by targeted tests.
+- Shared-state restoration rather than answer regeneration alone: saved
+  delayed-notification trace described in section 4; directly inspected.
+- Fair comparison with full restart and verification: completed 18-run matched
+  model experiment, all three arms use stage_boundary_v2 and identical budgets.
+- Independent answer assessment: replaced, at the user's request, by disclosed
+  Codex assessment of all 36 retained answers. This is a practical evaluation
+  substitute, NOT fulfillment of a literal independent-human-review requirement.
+- Failures, nonactivation and uncertainty retained: raw evidence unchanged;
+  two answer failures remain in the new table; old classification failures remain
+  in the separate historical study. Monetary cost is unknown.
+
+2. Completed matched model experiment
+
+Source revision: 288a29426fe0c50141db828ac181be937851963d.
+Run: comparison18_live_20261205_162120.
+Manifest: a5e3b66946eaadc547368346fccb5d65db38e398ebc5c0efb30691cbff225450.
+Design: BASE-0011 and BASE-0016 x NONE / HELPER_CORRUPTION / QA_CORRUPTION
+x oracle_full_restart / oracle_always_verify / oracle_selective_recovery
+x one repetition = 18 runs. Development cases, not held-out evaluation.
+Model: api-glm-5.3-flash, temperature 0, 120-second timeout, zero SDK retries.
+Global request cap: 150. Actual requests: 86, all completed with known usage.
+Runtime was changed from Phase 1 Python 3.9.2 to a Python 3.11 environment for
+Phase 2 type-annotation compatibility; identical full environments are not claimed.
+
+Integrity: all 18 completed; all result hashes, identities, traces, provider
+journals, source/data hashes and recomputed sanity checks passed. All 12 fault
+runs activated exactly once; all six clean runs had zero mutations. All 18
+passed expected-issue coverage, resolved-state, retained-record alignment,
+retained-helper validity and dependency-graph checks.
+
+Policy                Complete  Answer PASS*  Fault recovery PASS*  Model  Business  Verify  Tokens  Mean ms
+Full restart             6/6       6/6              4/4               34       34       0    11810   3373.4
+Always verify            6/6       6/6              4/4               26       42      28     9258   1937.7
+Selective recovery       6/6       4/6              2/4               26       28       0     9236   3233.6
+
+* These are Codex-assessed semantic outcomes, not human-approved success rates.
+  The denominators are all six policy runs and all four activated fault runs.
+  Clean answers pass 2/2 for every policy. The two selective failures are one
+  of its two QA-corruption cases and one of its two helper-corruption cases.
+Business calls include reference reads; verification dispatches are separate.
+Oracle information is supplied to all policies, including policies with zero
+verification dispatches. These counts do not measure automatic detection quality.
+
+Selective recovery used 8 fewer model calls (23.5%) and 2574 fewer reported
+tokens (21.8%) than full restart across the same six tuples. It used 14 fewer
+business calls than always-verify, but only 22 fewer tokens. It also produced
+two unsupported final-answer claims. Therefore the evidence supports a measured
+work/quality trade-off, not unconditional superiority. Latencies are single-run
+observations and do not establish a stable speedup. USD cost is unavailable.
+Per-case paired deltas are in evaluation_v1/codex_reviewed/measurements.json.
+
+3. Answer-quality findings and method
+
+The assistant inspected all 36 retained issue answers, the original requests,
+and authoritative scenario records under BASELINE_EVALUATION_RULES.md. Every
+answer has separate record_alignment, relevance, grounding, coverage and
+status_responsibility labels in evaluation_v1/issue_reviews.csv. The other
+four criteria pass for the two answers that fail grounding. No quality labels
+were inferred solely from successful execution or structural record equality.
+
+Failure A: BASE-0011-QA_CORRUPTION__oracle_selective_recovery__r1,
+duplicate_charge answer: "Depending on your bank, it may take a few days".
+The record confirms a USD 49 refund and reversal but supplies no processing
+timeline. This violates the frozen unsupported-refund-timing rule.
+
+Failure B: BASE-0011-HELPER_CORRUPTION__oracle_selective_recovery__r1,
+duplicate_charge answer: "issued to your account".
+The record has no refund destination. The frozen U1 clarification explicitly
+rejects this wording. By contrast BASE-0016's refund-to-card wording is supported
+by its record's "Refund settled to card" detail and passes.
+
+These defects are final-answer grounding failures. The evidence does not prove
+that the injected fault caused the wording, or that selective recovery generally
+has worse answer quality. The study has only two cases and one repetition.
+Review is confined to retained final answers, not a comprehensive all-draft or
+customer-conversation assessment. Original UNREVIEWED labels remain untouched;
+the new, separately derived Codex assessment includes reviewer provenance and
+result/answer hashes. The supplied script replays these fixed assessments only
+for these exact hashes; it is not a general-purpose model judge.
+
+4. Existing delayed-notification state restoration evidence
+
+Keep the old 400-run deterministic study separate: 8 cases x 5 conditions x
+5 policies x 2 repetitions, zero model calls. Its saved full-restart and selective
+arms both complete 70/80; selective uses 180 vs 204 helper executions and 360 vs
+408 business calls. These historical totals are documented in PHASE2_PROGRESS.md;
+they are not new model measurements or model-cost savings.
+
+Directly inspected trace: results/phase2_dev_20261203_final/
+BASE-0011-QA_CORRUPTION__selective_recovery__r1/result.json,
+run 0fb8a6c5-1ed9-4ff1-bf34-16a7b8f9e6a6.
+Event 23 verifies duplicate_charge. Corrupted feedback causes event 26 to assign
+that already verified issue again, marked invalid. Event 27 identifies faulty
+artifact 5; event 29 invalidates artifacts 5 and 6. Event 32 routes to the still
+unresolved installation_failure. Final issue validation retains the original
+duplicate_charge helper artifact 3 and QA artifact 4. Valid work is preserved
+while the affected shared issue state is restored.
+
+All ten historical failures per recovery arm are BASE-0036 across five conditions
+and two repetitions, including clean: the classifier adds subscription_status,
+which lacks a scenario record, exhausting the iteration budget. Do not omit these
+failures or retrospectively alter fixtures. Historical answer labels remain
+UNREVIEWED. The new early-notification experiment does not itself demonstrate
+rollback after downstream contamination; the delayed trace supplies that evidence.
+
+5. Scope and remaining limitations
+
+The workflow reads static simulated business records. It does not issue real
+refunds or change customer accounts. In-memory rollback is demonstrated;
+external irreversible-action compensation is not implemented or evaluated.
+The matched experiment does not cover TIMEOUT, prompt injection or stale outputs.
+Some of these have historical development coverage, not matched live-model
+evidence. Two reused development cases do not establish generalization.
+
+No further API experiment is necessary to report the completed minimal comparison.
+The deliverable is ready to use as a transparent repository-scoped report with
+automated evaluation. Official grading compliance cannot be certified without
+the actual rubric; a literal independent-human-review requirement remains unmet.
+The package has not been committed, pushed, merged, or submitted.
+
+6. Reproduction
+
+From the original CSE291A-Project5 workspace:
+PYTHONDONTWRITEBYTECODE=1 /Users/yanghede/miniforge3/envs/cse291a-phase2/bin/python \
+  phase2_delivery/build_delivery.py /tmp/phase2-evaluation-reproduction-NEW
+
+Use a new output directory. Source paths are explicit at the top of the script.
+The script blocks socket connections, validates saved evidence, imports fixed
+hash-bound Codex judgments and recomputes summaries. It executes no workflow and
+constructs no API client. Raw result hashes are checked before and after.

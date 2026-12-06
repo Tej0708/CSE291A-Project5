@@ -15,7 +15,9 @@ from .taxonomy import ISSUE_ROUTE
 
 
 POLICIES = ('unprotected', 'full_restart', 'state_machine',
-            'selective_recovery', 'state_machine_recovery')
+            'selective_recovery', 'state_machine_recovery', 'always_verify')
+DELAYED_NOTIFICATION = 'after_one_downstream_stage_when_possible'
+STAGE_NOTIFICATION = 'stage_boundary_v2'
 
 
 class IssuePhase(str, Enum):
@@ -137,11 +139,17 @@ class IssueController:
 
 
 class Phase2Runner(RecoveryRunner):
-    def __init__(self, case, mode, llm=None, budget=None):
+    def __init__(self, case, mode, llm=None, budget=None, *,
+                 notification_protocol=DELAYED_NOTIFICATION):
         if mode not in POLICIES:
             raise ValueError('Unknown Phase 2 policy')
+        if notification_protocol not in (DELAYED_NOTIFICATION, STAGE_NOTIFICATION):
+            raise ValueError('Unknown fault notification protocol')
+        if mode == 'always_verify' and notification_protocol != STAGE_NOTIFICATION:
+            raise ValueError('Phase 2 always_verify requires stage_boundary_v2')
         super().__init__(case, 'unprotected', llm, budget)
         self.mode = mode
+        self.notification_protocol = notification_protocol
         self.enforce = mode in ('state_machine', 'state_machine_recovery')
         self.selective = mode in ('selective_recovery', 'state_machine_recovery')
         self.pending_fault = None
@@ -215,6 +223,90 @@ class Phase2Runner(RecoveryRunner):
             issue, case_id=self.case.case_id, user_query=self.case.user_query),
             tool='call_tool', issue=issue, purpose='verification_reference')
 
+    def notify_candidate(self, artifact):
+        """Disclose the faulty candidate before any policy accepts or checks it."""
+        if (self.notification_protocol == STAGE_NOTIFICATION and self.pending_fault
+                and self.pending_fault['artifact_id'] == artifact and not self.notified):
+            self.notify()
+        return artifact in self.invalidated
+
+    def verify_candidate(self, check, fn, artifact):
+        def assess():
+            ok, reason = fn()
+            # The oracle is shared information, not an added fault detector.
+            if (self.notified and self.pending_fault
+                    and self.pending_fault['artifact_id'] == artifact):
+                return False, 'oracle_fault_identity'
+            return ok, reason
+        accepted = self.verify(check, assess, artifact)
+        if not accepted:
+            self.artifacts[artifact]['valid'] = False
+            self.invalidated.add(artifact)
+            self.discard_artifact(artifact, 'verification_rejected')
+            self.controller.restore({artifact})
+        return accepted
+
+    def retry_stage(self, target):
+        repair = self.recovery_start('stage_retry', self.last_rejection_reason)
+        self.emit('stage_retry', target=target)
+        return repair
+
+    def helper_candidate(self, target, route_artifact):
+        repair = None
+        for retry in range(2 if self.mode == 'always_verify' else 1):
+            if retry:
+                repair = self.retry_stage(target)
+                self.recomputed += 1
+            helper_artifact = self.artifact(
+                'helper_output', (route_artifact, self.controller.issues[target].assignment_artifact), target)
+            if target in self.invalidated_helper_issues:
+                self.recomputed += 1
+                self.invalidated_helper_issues.remove(target)
+            if self.controller.issues[target].phase != IssuePhase.IN_PROGRESS:
+                self.controller.transition(target, IssuePhase.IN_PROGRESS, 'helper', helper_artifact)
+            doc = self.call('tool', lambda: services.retrieve_support_text(target),
+                            tool='retrieve_support_text', issue=target)
+            doc = self.fault.apply('on_retrieved_text', target, doc)
+            record = self.call('tool', lambda: services.call_tool(
+                target, case_id=self.case.case_id, user_query=self.case.user_query),
+                tool='call_tool', issue=target, purpose='helper')
+            record = self.fault.apply('on_tool_call', target, record)
+            record = self.fault.apply('on_helper_output', ISSUE_ROUTE[target], record)
+            self.emit('helper_candidate', issue=target, record=asdict(record), artifact_id=helper_artifact)
+            if self.notify_candidate(helper_artifact):
+                return None
+            if self.mode == 'always_verify' and not self.verify_candidate(
+                    'helper_record', lambda: self.check_record(target, record), helper_artifact):
+                if retry:
+                    raise StageFailure('helper_verification_rejected_twice')
+                continue
+            return helper_artifact, doc, record, repair
+
+    def review_candidate(self, qa, state, dependencies):
+        repair = None
+        # Selective recovery may also recompute a notified QA candidate once.
+        attempts = 2 if self.mode == 'always_verify' or self.selective else 1
+        for retry in range(attempts):
+            if retry and self.mode == 'always_verify':
+                repair = self.retry_stage('qa')
+                self.recomputed_qa += 1
+            artifact = self.artifact('qa_feedback', dependencies)
+            qa_state = deepcopy(state)
+            feedback = qa.review(qa_state)
+            self.emit('qa_candidate', feedback=asdict(feedback), artifact_id=artifact)
+            if self.notify_candidate(artifact):
+                self.recomputed_qa += 1
+                continue
+            if self.mode == 'always_verify' and not self.verify_candidate(
+                    'qa_feedback', lambda: self.check_qa(qa_state, feedback), artifact):
+                if retry:
+                    raise StageFailure('qa_verification_rejected_twice')
+                continue
+            if repair:
+                self.recovery_end(repair, 'accepted')
+            return artifact, feedback, qa_state
+        raise StageFailure('qa_recovery_exhausted')
+
     def attempt_run(self):
         state = WorkflowState(self.case.case_id, self.case.user_query, self.case.max_iterations)
         self.current_state = state
@@ -274,22 +366,11 @@ class Phase2Runner(RecoveryRunner):
             if not accepted:
                 raise StageFailure('routing_transition_rejected')
             self.stage = 'helper'
-            helper_artifact = self.artifact(
-                'helper_output', (route_artifact, self.controller.issues[target].assignment_artifact), target)
-            if target in self.invalidated_helper_issues:
-                self.recomputed += 1
-                self.invalidated_helper_issues.remove(target)
-            if self.controller.issues[target].phase != IssuePhase.IN_PROGRESS:
-                self.controller.transition(target, IssuePhase.IN_PROGRESS, 'helper', helper_artifact)
-            doc = self.call('tool', lambda: services.retrieve_support_text(target),
-                            tool='retrieve_support_text', issue=target)
-            doc = self.fault.apply('on_retrieved_text', target, doc)
-            record = self.call('tool', lambda: services.call_tool(
-                target, case_id=self.case.case_id, user_query=self.case.user_query),
-                tool='call_tool', issue=target, purpose='helper')
-            record = self.fault.apply('on_tool_call', target, record)
-            record = self.fault.apply('on_helper_output', ISSUE_ROUTE[target], record)
-            self.emit('helper_candidate', issue=target, record=asdict(record), artifact_id=helper_artifact)
+            candidate = self.helper_candidate(target, route_artifact)
+            if candidate is None:
+                feedback, feedback_artifact = None, None
+                continue
+            helper_artifact, doc, record, helper_repair = candidate
             answer = None
             if record.status == 'ok' and record.record is not None:
                 answer = (generate_response(self.llm, target, doc, record.record,
@@ -305,6 +386,8 @@ class Phase2Runner(RecoveryRunner):
             if resolved:
                 self.emit('helper_accepted', issue=target, answer=answer, record=asdict(record),
                           artifact_id=helper_artifact)
+                if helper_repair:
+                    self.recovery_end(helper_repair, 'accepted')
             if self.pending_fault and self.pending_fault['hook'] == 'on_retrieved_text' and not self.notified:
                 self.notify()
                 if self.selective:
@@ -313,10 +396,7 @@ class Phase2Runner(RecoveryRunner):
             self.stage = 'qa'
             qa_artifact = self.artifact('qa_issue_review', (helper_artifact,), target)
             deps = [s.qa_artifact for s in self.controller.issues.values() if s.qa_artifact]
-            feedback_artifact = self.artifact('qa_feedback', deps + [qa_artifact])
-            qa_state = deepcopy(state)
-            feedback = qa.review(qa_state)
-            self.emit('qa_candidate', feedback=asdict(feedback), artifact_id=feedback_artifact)
+            feedback_artifact, feedback, qa_state = self.review_candidate(qa, state, deps + [qa_artifact])
             if resolved:
                 self.controller.transition(
                     target, IssuePhase.VERIFIED, 'qa', qa_artifact,
@@ -363,6 +443,7 @@ class Phase2Runner(RecoveryRunner):
                 }
         result.update(
             profile='support-phase2-v1', artifacts=self.artifacts,
+            notification_protocol=self.notification_protocol,
             issue_validation=final,
             fault_notification=self.pending_fault if self.notified else None,
             invalidated_artifacts=sorted(self.invalidated),
@@ -378,10 +459,12 @@ class Phase2Runner(RecoveryRunner):
             },
             limitations=result['limitations'] + [
                 'Final record and document checks do not establish answer correctness.',
-                'Fault identity is supplied by the experiment after one downstream stage; this is not fault detection.',
+                'Fault identity is supplied by the experiment using the recorded notification protocol; this is not fault detection.',
             ])
         return result
 
 
-def run_phase2_case(case, *, mode='state_machine_recovery', llm=None, budget=None):
-    return Phase2Runner(case, mode, llm, budget or RunBudget()).run()
+def run_phase2_case(case, *, mode='state_machine_recovery', llm=None, budget=None,
+                    notification_protocol=DELAYED_NOTIFICATION):
+    return Phase2Runner(case, mode, llm, budget or RunBudget(),
+                        notification_protocol=notification_protocol).run()

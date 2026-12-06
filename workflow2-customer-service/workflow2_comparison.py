@@ -14,7 +14,7 @@ from csa_workflow import services
 from csa_workflow.cost_metrics import summarize
 from csa_workflow.dataset import load_cases
 from csa_workflow.llm import OpenAIClient, load_dotenv
-from csa_workflow.phase2 import Phase2Runner
+from csa_workflow.phase2 import Phase2Runner, DELAYED_NOTIFICATION, STAGE_NOTIFICATION
 from csa_workflow.recovery import RecoveryRunner, RunBudget
 from run_recovery_smoke_pilot import ProviderBoundary, SpendGate, pricing_config, sanity
 from workflow2_phase2 import effective_case, measure as measure_phase2
@@ -27,6 +27,7 @@ POLICIES = {
     'phase1_always_verify': ('historical', 'always_verify'),
     'oracle_unprotected': ('oracle', 'unprotected'),
     'oracle_full_restart': ('oracle', 'full_restart'),
+    'oracle_always_verify': ('oracle', 'always_verify'),
     'oracle_state_machine': ('oracle', 'state_machine'),
     'oracle_selective_recovery': ('oracle', 'selective_recovery'),
     'oracle_combined': ('oracle', 'state_machine_recovery'),
@@ -60,9 +61,19 @@ def sources():
     return {str(p.relative_to(ROOT)): digest_bytes(p.read_bytes()) for p in paths}
 
 
+def select_names(values, available, label):
+    if values is None:
+        return list(available)
+    if not values or len(set(values)) != len(values) or not set(values) <= set(available):
+        raise ValueError(f'{label} must be nonempty, distinct, and known')
+    return [name for name in available if name in values]
+
+
 def prepare(output, *, backend, model=None, base_url=None, temperature=0.0, request_limit=None,
             pricing_path=None, split='dev', allow_heldout=False, base_ids=None,
-            repetitions=1, seed=42):
+            repetitions=1, seed=42, policy_names=None, scenarios=None):
+    selected_policies = select_names(policy_names, POLICIES, 'Policies')
+    selected_scenarios = select_names(scenarios, SCENARIOS, 'Scenarios')
     if backend not in ('rule', 'openai'):
         raise ValueError('Unknown backend')
     if split not in ('dev', 'test') or (split == 'test' and not allow_heldout):
@@ -81,16 +92,16 @@ def prepare(output, *, backend, model=None, base_url=None, temperature=0.0, requ
         raise ValueError('Temperature must be between 0 and 2')
     all_cases = [effective_case(c) for c in load_cases(DATASET) if c.split == split]
     known = {c.raw['base_case_id'] for c in all_cases}
-    if base_ids and (len(set(base_ids)) != len(base_ids) or not set(base_ids) <= known):
+    if base_ids is not None and (not base_ids or len(set(base_ids)) != len(base_ids) or not set(base_ids) <= known):
         raise ValueError('Base cases must be distinct and belong to the selected split')
     bases = sorted(base_ids or known)
     cases = {c.case_id: c for c in all_cases}
     rows = []
     for repetition in range(1, repetitions + 1):
         for base in bases:
-            for scenario in SCENARIOS:
+            for scenario in selected_scenarios:
                 case = cases[base + '-' + scenario]
-                for policy in POLICIES:
+                for policy in selected_policies:
                     rows.append({'slot_id': f'{case.case_id}__{policy}__r{repetition}',
                                  'case_id': case.case_id, 'base_case_id': base,
                                  'scenario': scenario, 'policy': policy,
@@ -112,11 +123,16 @@ def prepare(output, *, backend, model=None, base_url=None, temperature=0.0, requ
         'transport': {'timeout_seconds': 120, 'max_retries': 0},
         'request_limit': request_limit, 'pricing': pricing,
         'budget': asdict(RunBudget()), 'seed': seed, 'repetitions': repetitions,
-        'policies': {name: {'group': group, 'mode': mode} for name, (group, mode) in POLICIES.items()},
+        'base_case_ids': bases, 'scenarios': selected_scenarios,
+        'policies': {name: {'group': POLICIES[name][0], 'mode': POLICIES[name][1]}
+                     for name in selected_policies},
         'notification_protocol': {
             'historical': 'Original Phase 1 detection; no oracle notification.',
-            'oracle': 'Injected fault identity after one downstream stage when possible.',
-            'comparability': 'Historical versus oracle policies have different notification conditions and orchestration.',
+            'oracle': STAGE_NOTIFICATION,
+            'comparability': (
+                'All selected policies share the Phase 2 notification protocol and budgets; actual fault activation must be checked.'
+                if all(POLICIES[name][0] == 'oracle' for name in selected_policies) else
+                'Historical versus oracle policies have different notification conditions and orchestration.'),
         },
         'run_order': rows, 'expected_run_count': len(rows),
     }
@@ -134,18 +150,87 @@ def validate_manifest(manifest):
     rows = manifest['run_order']
     if len(rows) != manifest['expected_run_count'] or len({r['slot_id'] for r in rows}) != len(rows):
         raise ValueError('Invalid run schedule')
+    selected = select_names(list(manifest['policies']), POLICIES, 'Policies')
+    if any(manifest['policies'][name] != {'group': POLICIES[name][0], 'mode': POLICIES[name][1]}
+           for name in selected):
+        raise ValueError('Policy mapping does not match implementation')
+    if manifest['budget'] != asdict(RunBudget()):
+        raise ValueError('Unsupported dispatch budget; runner uses the default RunBudget')
+    if manifest['notification_protocol']['oracle'] != STAGE_NOTIFICATION:
+        raise ValueError('Notification protocol does not match implementation')
+    if manifest['transport'] != {'timeout_seconds': 120, 'max_retries': 0}:
+        raise ValueError('Unsupported transport configuration')
+    if manifest['backend'] not in ('rule', 'openai'):
+        raise ValueError('Unknown backend')
+    if manifest['backend'] == 'openai':
+        if type(manifest['request_limit']) is not int or manifest['request_limit'] < 1:
+            raise ValueError('Provider execution requires a positive request limit')
+    repetitions = manifest['repetitions']
+    if type(repetitions) is not int or repetitions < 1:
+        raise ValueError('Repetitions must be positive')
+    cases = {case.case_id: effective_case(case) for case in load_cases(DATASET)}
+    bases = manifest.get('base_case_ids', sorted({row['base_case_id'] for row in rows}))
+    scenarios = select_names(manifest.get('scenarios'), SCENARIOS, 'Scenarios')
+    if not bases or len(set(bases)) != len(bases):
+        raise ValueError('Invalid base case selection')
+    expected_slots = {f'{base}-{scenario}__{policy}__r{repetition}'
+                      for base in bases for scenario in scenarios for policy in selected
+                      for repetition in range(1, repetitions + 1)}
+    if {row['slot_id'] for row in rows} != expected_slots:
+        raise ValueError('Schedule does not cover the selected comparison matrix')
+    for row in rows:
+        case = cases.get(row['case_id'])
+        expected_id = f"{row['case_id']}__{row['policy']}__r{row['repetition']}"
+        if (case is None or row['slot_id'] != expected_id
+                or row['case_id'] != row['base_case_id'] + '-' + row['scenario']
+                or case.split != manifest['split'] or case.fault_config != row['fault_config']
+                or case.max_iterations != row['max_iterations']):
+            raise ValueError('Manifest case does not match the dataset')
+
+
+def preflight(manifest_path):
+    """Validate a frozen plan locally without loading credentials or a model client."""
+    manifest = json.loads(Path(manifest_path).read_text())
+    validate_manifest(manifest)
+    live = manifest['backend'] == 'openai'
+    limit = (min(manifest['request_limit'], manifest['pricing'].get(
+        'project_request_limit', manifest['request_limit'])) if live else None)
+    return {
+        'manifest_id': manifest['manifest_id'], 'validation': 'PASS',
+        'planned_runs': manifest['expected_run_count'],
+        'policies': list(manifest['policies']),
+        'base_case_ids': sorted({row['base_case_id'] for row in manifest['run_order']}),
+        'scenarios': sorted({row['scenario'] for row in manifest['run_order']}),
+        'backend': manifest['backend'], 'model': manifest['model'],
+        'notification_protocol': manifest['notification_protocol'],
+        'per_run_budget': manifest['budget'],
+        'max_model_dispatches': manifest['expected_run_count'] * manifest['budget']['max_model_calls'],
+        'effective_request_limit': limit,
+        'estimated_usd': None,
+        'usd_gate_enabled': bool(live and manifest['pricing'].get('verified')),
+        'provider_calls_made': 0,
+        'limitations': [
+            'Local validation only; provider access and model availability were not checked.',
+            'The request cap may stop the schedule before every slot completes.',
+            'Request counts are not a dollar budget; no cost estimate is made here.',
+            'This preflight does not execute experiments or authorize provider calls.',
+        ],
+    }
 
 
 def _runner(case, policy, client, budget):
     group, mode = POLICIES[policy]
     if group == 'historical':
         return RecoveryRunner(case, mode, client, budget)
-    return Phase2Runner(case, mode, client, budget)
+    return Phase2Runner(case, mode, client, budget,
+                        notification_protocol=STAGE_NOTIFICATION)
 
 
-def execute(manifest_path, output):
+def execute(manifest_path, output, *, allow_provider_calls=False):
     manifest = json.loads(Path(manifest_path).read_text())
     validate_manifest(manifest)
+    if manifest['backend'] == 'openai' and not allow_provider_calls:
+        raise ValueError('Provider execution requires explicit --allow-provider-calls')
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     write(output / 'manifest.json', manifest)
@@ -293,6 +378,8 @@ def _measurement(result, case, slot):
     usage = result['metrics']['provider_usage']
     return {
         **slot, 'group': POLICIES[slot['policy']][0], 'status': result['status'],
+        'notification_protocol': (result.get('notification_protocol', DELAYED_NOTIFICATION)
+                                  if result.get('profile') == 'support-phase2-v1' else 'historical'),
         'fault_activated': result['actual_mutation_count'] > 0,
         'fault_notified': bool(result.get('fault_notification')),
         'expected_issue_coverage': coverage, 'all_issues_resolved': resolved,
@@ -393,14 +480,17 @@ def analyze(run_dir, output, reviews=None):
                      and isinstance(baseline.get(metric), (int, float)) else None)
             for metric in ('model_calls', 'tool_calls', 'verification_calls', 'total_tokens',
                            'e2e_latency_ms', 'recovery_latency_ms')}
-        if row['policy'] == 'oracle_combined':
+        if row['policy'] in ('oracle_combined', 'oracle_selective_recovery'):
             comparisons = {}
-            for policy in POLICIES:
-                if policy == 'oracle_combined':
+            for policy in manifest['policies']:
+                if policy == row['policy']:
                     continue
                 other = index.get((row['case_id'], row['repetition'], policy))
                 comparisons[policy] = {
-                    'notification_conditions_match': POLICIES[policy][0] == 'oracle',
+                    'notification_conditions_match': (
+                        row.get('notification_protocol') == other.get('notification_protocol')
+                        if other and row.get('notification_protocol') is not None
+                        and other.get('notification_protocol') is not None else None),
                     'baseline_status': other.get('status') if other else None,
                     'baseline_answer_quality': other.get('answer_quality') if other else None,
                     'baseline_task_correct': other.get('task_correct') if other else None,
@@ -422,7 +512,7 @@ def analyze(run_dir, output, reviews=None):
     output.mkdir(parents=True, exist_ok=False)
     write(output / 'measurements.json', rows)
     aggregates = {}
-    for policy in POLICIES:
+    for policy in manifest['policies']:
         subset = [r for r in rows if r['policy'] == policy]
         reviewed = [r for r in subset if r.get('recovery_success') is not None]
         reviewed_tasks = [r for r in subset if r.get('task_correct') is not None]
@@ -461,11 +551,18 @@ def main(argv=None):
     prep.add_argument('--split', choices=('dev', 'test'), default='dev')
     prep.add_argument('--allow-heldout', action='store_true')
     prep.add_argument('--base-case', action='append', dest='base_ids')
+    prep.add_argument('--policy', action='append', choices=tuple(POLICIES), dest='policy_names')
+    prep.add_argument('--scenario', action='append', choices=SCENARIOS, dest='scenarios')
     prep.add_argument('--repetitions', type=int, default=1)
     prep.add_argument('--seed', type=int, default=42)
     run = sub.add_parser('execute', help='Execute a frozen manifest; OpenAI makes provider calls')
     run.add_argument('--manifest', required=True)
     run.add_argument('--output', required=True)
+    run.add_argument('--allow-provider-calls', action='store_true',
+                     help='Explicitly enable provider calls for a model-backed manifest')
+    check = sub.add_parser('preflight', help='Validate a manifest locally without provider calls')
+    check.add_argument('--manifest', required=True)
+    check.add_argument('--output', help='Write the local check to a new JSON file')
     report = sub.add_parser('analyze', help='Analyze saved runs and optionally import reviews')
     report.add_argument('--run-dir', required=True)
     report.add_argument('--output', required=True)
@@ -476,9 +573,17 @@ def main(argv=None):
                 temperature=args.temperature,
                 request_limit=args.request_limit, pricing_path=args.pricing_config,
                 split=args.split, allow_heldout=args.allow_heldout, base_ids=args.base_ids,
-                repetitions=args.repetitions, seed=args.seed)
+                repetitions=args.repetitions, seed=args.seed,
+                policy_names=args.policy_names, scenarios=args.scenarios)
     elif args.command == 'execute':
-        return 2 if execute(args.manifest, args.output)['stop_reason'] else 0
+        return 2 if execute(args.manifest, args.output,
+                            allow_provider_calls=args.allow_provider_calls)['stop_reason'] else 0
+    elif args.command == 'preflight':
+        result = preflight(args.manifest)
+        if args.output:
+            write(args.output, result)
+        else:
+            print(json.dumps(result, indent=2))
     else:
         analyze(args.run_dir, args.output, args.reviews)
     return 0

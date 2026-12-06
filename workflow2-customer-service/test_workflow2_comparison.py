@@ -23,12 +23,12 @@ class ComparisonTests(unittest.TestCase):
             root = Path(tmp)
             manifest = prepare(root / 'manifest.json', backend='rule',
                                base_ids=['BASE-0011'], repetitions=1)
-            self.assertEqual(len(manifest['run_order']), 40)
-            self.assertEqual(len(manifest['policies']), 8)
+            self.assertEqual(len(manifest['run_order']), 45)
+            self.assertEqual(len(manifest['policies']), 9)
             self.assertIn('different notification', manifest['notification_protocol']['comparability'])
             execute(root / 'manifest.json', root / 'runs')
             rows = analyze(root / 'runs', root / 'analysis')
-            self.assertEqual(len(rows), 40)
+            self.assertEqual(len(rows), 45)
             self.assertTrue(all(r['status'] == 'completed' for r in rows
                                 if r['policy'] != 'oracle_state_machine'))
             self.assertTrue(all(r['sanity_passed'] for r in rows))
@@ -40,6 +40,9 @@ class ComparisonTests(unittest.TestCase):
             combined = next(r for r in rows if r['policy'] == 'oracle_combined')
             self.assertFalse(combined['paired_comparisons']['phase1_always_verify']['notification_conditions_match'])
             self.assertTrue(combined['paired_comparisons']['oracle_full_restart']['notification_conditions_match'])
+            self.assertTrue(combined['paired_comparisons']['oracle_always_verify']['notification_conditions_match'])
+            selective = next(r for r in rows if r['policy'] == 'oracle_selective_recovery')
+            self.assertTrue(selective['paired_comparisons']['oracle_always_verify']['notification_conditions_match'])
             with (root / 'analysis/review_template.csv').open(newline='') as stream:
                 reviews = list(csv.DictReader(stream))
             selected = next(r for r in reviews if
@@ -78,15 +81,15 @@ class ComparisonTests(unittest.TestCase):
             fake_client = client(sdk)
             with patch('workflow2_comparison.OpenAIClient', return_value=fake_client), \
                     patch('workflow2_comparison.load_dotenv'):
-                execute(root / 'manifest.json', root / 'runs')
+                execute(root / 'manifest.json', root / 'runs', allow_provider_calls=True)
             self.assertEqual(len(sdk.requests), 1)
             summary = json.loads((root / 'runs/execution_summary.json').read_text())
             self.assertEqual(summary['provider_gate']['provider_requests'], 1)
             self.assertEqual(summary['completed_slots'], 1)
             self.assertEqual(summary['stop_reason'], 'budget_exhausted')
             rows = analyze(root / 'runs', root / 'analysis')
-            self.assertEqual(len(rows), 40)
-            self.assertEqual(sum(r['status'] == 'NOT_RUN' for r in rows), 39)
+            self.assertEqual(len(rows), 45)
+            self.assertEqual(sum(r['status'] == 'NOT_RUN' for r in rows), 44)
             first = next(r for r in rows if r['status'] != 'NOT_RUN')
             self.assertEqual(first['status'], 'budget_exhausted')
             self.assertTrue(first['sanity_passed'])
@@ -102,9 +105,9 @@ class ComparisonTests(unittest.TestCase):
             sdk.base_url = SimpleNamespace(host='example.invalid')
             with patch('workflow2_comparison.OpenAIClient', return_value=client(sdk)), \
                     patch('workflow2_comparison.load_dotenv'):
-                execute(root / 'manifest.json', root / 'runs')
+                execute(root / 'manifest.json', root / 'runs', allow_provider_calls=True)
             rows = analyze(root / 'runs', root / 'analysis')
-            self.assertEqual(len(rows), 40)
+            self.assertEqual(len(rows), 45)
             self.assertTrue(all(r.get('sanity_passed') for r in rows))
             self.assertEqual(sum(r['model_calls'] for r in rows), len(sdk.requests))
             self.assertTrue(all(r['total_tokens'] == 19 * r['model_calls'] for r in rows))
