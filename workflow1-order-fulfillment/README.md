@@ -258,6 +258,18 @@ only), and `state_machine_selective_recovery` (both). See
 [Phase 2 measurement definitions](docs/phase2_metrics.md) for the compact
 17-field recovery schema. State-machine validation does not provide fault identity.
 
+Both fault-comparison CLIs default to `stage_boundary_v1`: every policy receives
+the injected fault identity after the affected agent candidate or failure, initial
+context read, or mutating action failure. Full restart and selective recovery
+interrupt the pass immediately. Always-verify also rejects oracle-identified
+candidates, including faults its reference checks miss. Its verification costs
+remain counted. The Python API keeps the historical default; use
+`notification_protocol='stage_boundary_v1'` for programmatic Phase 2 comparisons.
+CLI option `--notification-protocol legacy_policy_boundaries` reproduces the
+older, different notification timing. Protocols are recorded and must not be
+mixed in matched comparisons. See [the experiment guide](docs/live-fault-recovery.md)
+for notification timing and external-state limitations.
+
 Recovery policies share one `RunBudget` across retries. Configuration, provider
 infrastructure, and budget errors are not retried. Faults are transient: an injected
 fault occurs once and is absent on a full restart. Resetting simulated state does

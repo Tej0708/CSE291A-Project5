@@ -56,8 +56,13 @@ python -m experiments.run_live_fault_recovery \
 
 Use a new output directory each time. The manifest preserves the selected
 dataset hash and full selected fault definitions. Full restart and selective
-recovery use the same oracle injection knowledge; always-verify uses local
-deterministic reference checks. The combined mode adds action enforcement.
+recovery and always-verify receive the same injected fault identity at the
+`stage_boundary_v1` boundary. Always-verify additionally performs its deterministic
+reference checks; the combined mode adds action enforcement. The manifest and
+traces record this protocol. Rerun all arms together for Phase 2; previously
+saved runs used different notification boundaries and cannot serve as matched
+controls for the new protocol. See [the experiment guide](live-fault-recovery.md)
+for legacy reproduction and the limits of simulated state restoration.
 
 These are separate inputs validated with scripted models, using the same task
 rules and fault families as development. They are not an independent real-world

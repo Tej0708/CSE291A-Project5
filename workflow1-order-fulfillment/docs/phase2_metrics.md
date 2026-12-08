@@ -5,6 +5,22 @@ trial. It complements existing `summarize_trace`, `propagation` and
 `discarded_calls` measurements. `compare_recovery.trial()` exports these fields directly into
 trial JSONL/CSV; the analyzer aggregates selected report-level measurements.
 
+## Fault notification protocol
+
+New experiment CLI runs use `stage_boundary_v1`: all policies receive the fault
+identity after the affected agent candidate or failure, the initial context read,
+or a failed mutating action. The affected agent consumes a faulty input before
+notification; downstream agents have not run. Full restart and selective recovery
+stop the pass immediately. Always-verify keeps its reference checks and also
+rejects oracle-identified candidates. Notification itself is not a model or
+verification call and does not count as recovery in the unprotected or guard-only
+modes.
+
+`legacy_policy_boundaries` preserves post-pass oracle recovery and earlier local
+verification. It remains the Python API default for historical tests. Manifests,
+trial rows and trace headers label the protocol; matched comparisons exclude
+different protocols. Saved historical results without the label remain legacy.
+
 ## Recovery execution (4 fields)
 
 - `execution_pass_count`: full workflow passes entered, not physical traces
@@ -16,14 +32,22 @@ trial JSONL/CSV; the analyzer aggregates selected report-level measurements.
   is measured separately, across all trials.
 - `recovery_latency_ms`: local retry intervals plus full-restart second
   attempt time or selective recovery start-to-finish time. Failed/unclosed
-  intervals are counted through the trace endpoint. Full restart includes its
-  second checker; selective recovery's final checker is outside the interval.
+  intervals are counted through the trace endpoint. Both oracle policies include
+  final artifact/state checking. For selective recovery, the trial measurement
+  extends through `workflow_completed`; raw `repair_latency_ms` still measures
+  the replay interval ending at `recovery_finished`. New manifests declare
+  `oracle_recovery_latency_scope=through_final_validation`. Historical reports
+  retain their recorded latency values and identify the earlier scope, which
+  excluded final checking for selective recovery.
 
 ## Artifact preservation (7 fields)
 
 - `artifacts_before_recovery`: active outputs at the first recovery boundary.
   Always-verify counts accepted verified outputs, not the rejected output.
-  Oracle policies count exposed outputs before retry; boundaries differ.
+  Full restart and selective recovery count exposed outputs before retry,
+  including a faulty candidate if one was produced. These denominators differ
+  even under shared notification. For interrupted candidate creation, no output
+  is credited as active; completed inference still counts as work.
 - `invalidated_artifacts`: explicitly dependency-invalidated outputs, not
   all outputs discarded by full restart. `retained_artifacts`: original
   outputs kept by the recovery decision. Failed bookkeeping before committing
@@ -89,3 +113,11 @@ unknown. Separate accidental/adversarial faults and report unactivated/ignored
 faults explicitly. Compare matched schedules and budgets; do not infer
 counterfactual prevented work from one trace. No automatic root-cause detection
 is evaluated.
+
+New paired experiments retain per-trial `BudgetExceeded` outcomes as failures
+and continue the schedule. They remain eligible when the clean control passes
+and the fault activates. A global `InferenceBudgetExceeded` still stops the
+experiment and excludes the interrupted pair. The manifest's
+`per_trial_budget_policy` distinguishes this from historical results; analysis
+preserves historical eligibility rules. Matched comparisons also report each
+policy's number of budget-exhausted trials.
