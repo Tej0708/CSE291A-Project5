@@ -1,7 +1,7 @@
 """Workflow 1: paired live fault/recovery study (or explicitly scripted smoke test).
 
 Run from project root: python -m experiments.run_live_fault_recovery --help
-Creates NEW output dir, records each result incrementally, and stops on infrastructure/budget failures.
+Creates NEW output dir, records each result incrementally, and stops on infrastructure/global-budget failures.
 """
 from __future__ import annotations
 
@@ -17,13 +17,14 @@ import sys
 
 from core.api_budget import BudgetedModelClient
 from core.budget import RunBudget
-from core.execution_modes import MODES
+from core.execution_modes import (MODES, STAGE_NOTIFICATION, LEGACY_NOTIFICATION,
+                                  NOTIFICATION_PROTOCOLS)
 from core.config import Settings, load_settings
 from core.model_client import INFRASTRUCTURE_ERRORS, TritonModelClient
 from data.loader import DEFAULT_DATASET_PATH
 from experiments.clean_baseline import USER_KEY_BUDGET_USD, key_usage, public_price
 from experiments.compare_recovery import trial
-from experiments.recovery_metrics import RECOVERY_FIELDS
+from experiments.recovery_metrics import RECOVERY_FIELDS, ORACLE_RECOVERY_LATENCY_SCOPE
 from experiments.records import manifest, write_json
 from experiments.scripted_model import ScriptedModelClient
 from workflows.fulfillment.faults import FaultSpec, default_faults
@@ -31,9 +32,11 @@ from workflows.fulfillment.dataset import FulfillmentDataset
 from workflows.fulfillment.workflow import FulfillmentWorkflow
 
 STOP_ERRORS = INFRASTRUCTURE_ERRORS | {
-    'InferenceBudgetExceeded', 'BudgetExceeded', 'BadRequestError',
+    'InferenceBudgetExceeded', 'BadRequestError',
     'NotFoundError', 'UnprocessableEntityError', 'FaultConfigurationError',
 }
+# BudgetExceeded is a measured failure under a trial's fixed resource limits.
+# It ends that trial, but must not censor it or prevent other policies running.
 
 
 def parse_args(argv=None):
@@ -45,6 +48,9 @@ def parse_args(argv=None):
     p.add_argument('--fault-id', action='append', help='Select a fault (repeatable); default: all 10')
     p.add_argument('--mode', action='append', choices=MODES,
                    help='Select a mode (repeatable); default: all six')
+    p.add_argument('--notification-protocol', choices=NOTIFICATION_PROTOCOLS,
+                   default=STAGE_NOTIFICATION,
+                   help='Fault disclosure protocol; default: shared Phase 2 stage boundary')
     p.add_argument('--repetitions', type=int, default=1)
     p.add_argument('--seed', type=int, default=20261103)
     p.add_argument('--max-api-calls', type=int, default=150)
@@ -98,6 +104,7 @@ def flatten(record):
                                       'fault_type', 'fault_class', 'mode', 'condition', 'run_status',
                                       'error_type', 'checker_passed', 'task_passed', 'fault_activated',
                                       'trace_count', 'recovery_detected', 'experiment_error')},
+        'notification_protocol': record.get('notification_protocol'),
         'model_calls': metrics.get('model_calls'), 'tool_calls': metrics.get('tool_calls'),
         'verification_calls': metrics.get('verification_calls'),
         'total_tokens': metrics.get('total_tokens'),
@@ -129,7 +136,9 @@ def paired(rows):
         complete = bool(clean and fault and clean.get('experiment_error') is None
                         and fault.get('experiment_error') is None
                         and clean.get('error_type') not in STOP_ERRORS
-                        and fault.get('error_type') not in STOP_ERRORS)
+                        and fault.get('error_type') not in STOP_ERRORS
+                        and clean.get('notification_protocol', LEGACY_NOTIFICATION)
+                        == fault.get('notification_protocol', LEGACY_NOTIFICATION))
         baseline_ok = bool(clean and clean.get('task_passed') is True
                            and clean.get('checker_passed') is True
                            and clean.get('run_status') == 'completed')
@@ -254,11 +263,18 @@ def main(argv=None):
         'max_estimated_cost_usd': None if args.scripted else args.max_cost_usd,
         'per_trial_model_budget': args.max_model_calls_per_trial,
         'per_trial_tool_budget': args.max_tool_calls_per_trial,
+        'per_trial_budget_policy': 'record_failure_and_continue',
+        'oracle_recovery_latency_scope': ORACLE_RECOVERY_LATENCY_SCOPE,
+        'notification_protocol': args.notification_protocol,
+        'state_scope': {'environment': 'isolated_simulation',
+                        'reference_records': 'static', 'external_actions_executed': 0,
+                        'external_state_restoration_supported': False},
         'notes': ['No production side effects; fulfillment tool actions operate on copied simulated state.',
-                  'Full restart and selective recovery use the post-pass oracle fault-applied trigger, subject to identical non-retryable error guards.',
+                  'Per-trial budget exhaustion is a task failure; global inference caps still stop the experiment.',
+                  'All policies use the declared notification protocol; shared stage-boundary disclosure supplies only the injected fault identity.',
                   'State machine enforces audited actions before dispatch; it is not an automatic root-cause detector.',
-                  'Always-verify retries locally, so its notification boundary differs.',
-                  'Always verify uses deterministic reference-artifact checks.',
+                  'Always-verify uses deterministic reference checks and, in stage_boundary_v1, rejects oracle-identified candidates even when those checks pass.',
+                  'legacy_policy_boundaries preserves historical post-pass oracle recovery and local verification; it is not a shared-notification comparison.',
                   'Held-out data is NOT automatically supplied; use this matrix as a pilot unless cases are independent.',
                   'No outcome-dependent resampling or substitution.'],
     }
@@ -274,6 +290,7 @@ def main(argv=None):
               f'{slot["mode"]} {slot["condition"]}', flush=True)
         try:
             trial_data = trial(workflow, slot['case_id'], mode=slot['mode'], fault=fault,
+                               notification_protocol=args.notification_protocol,
                                budget=RunBudget(max_model_calls=args.max_model_calls_per_trial,
                                                 max_tool_calls=args.max_tool_calls_per_trial))
             attempts = trial_data.get('attempts') or []

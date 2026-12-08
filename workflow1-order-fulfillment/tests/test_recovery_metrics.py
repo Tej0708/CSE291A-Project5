@@ -1,11 +1,13 @@
 """Focused metric checks with independently known expected counts (no live API)."""
 from dataclasses import replace
+import json
 
 import pytest
 
 from core.budget import RunBudget
 from core.model_client import ModelUsage
 from core.trace import read_trace
+from core.workflow import CheckResult, WorkflowResult
 from experiments.metric_cases import Ledger
 from experiments.metrics import _timing, summarize_trace
 from experiments.propagation import action_metrics, discarded_calls
@@ -41,6 +43,26 @@ def test_selective_timing_uses_interval_and_counts_failed_incomplete_recovery():
     assert _timing(ledger.rows[:2] + ledger.rows[3:]) == (45, 35, 1)
     with pytest.raises(ValueError, match='without start'):
         _timing(ledger.rows[:1] + ledger.rows[2:])
+
+
+def test_recovery_latency_includes_final_validation(tmp_path):
+    ledger = Ledger('failed_recovery')
+    ledger.add('workflow_started', 0)
+    ledger.add('recovery_started', 10)
+    ledger.add('recovery_finished', 40, data={'run_status': 'error'})
+    # Five milliseconds of independent validation still belong to recovery.
+    ledger.add('workflow_completed', 45, data={
+        'run_status': 'error', 'execution_pass_count': 1, 'retention_tracking_ms': 0})
+    path = tmp_path / 'trace.jsonl'
+    path.write_text(''.join(json.dumps(row) + '\n' for row in ledger.rows))
+    result = WorkflowResult(workflow='fulfillment', task_id='ORD-1001',
+                            run_id=ledger.name, outcome='pending_fulfillment',
+                            artifacts=(), check=CheckResult(False), log_path=str(path),
+                            run_status='error')
+    metrics = summarize_recovery(result, 'selective_recovery')
+    assert metrics['recovery_latency_ms'] == 35
+    assert metrics['recovery_succeeded'] is False
+    assert summarize_trace(path).repair_latency_ms == 30
 
 
 def test_pricing_recovery_measures_actual_retention_and_nonzero_cost(tmp_path):

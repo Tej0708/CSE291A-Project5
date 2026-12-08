@@ -11,7 +11,9 @@ import math
 from core.dependencies import downstream_closure, trace_graph
 from core.execution_modes import MODES, ENFORCEMENT_MODES, PHASE2_MODES, SELECTIVE_MODES
 from core.trace import read_trace
-from .metrics import _sum_latency, summarize_trace
+from .metrics import _sum_latency, _timing, summarize_trace
+
+ORACLE_RECOVERY_LATENCY_SCOPE = 'through_final_validation'
 
 # Stable export schema: these are the 17 agreed Step 7 measurements.
 RECOVERY_FIELDS = (
@@ -220,6 +222,8 @@ def summarize_recovery(result, mode):
     measured = [summarize_trace(a.log_path) for a in attempts]
     recovery_ms = (sum(m.e2e_latency_ms for m in measured[1:])
                    + sum(m.repair_latency_ms for m in measured))
+    if start:
+        recovery_ms = _timing(rows, include_final_validation=True)[1]
     all_rows = [r for trace in traces for r in trace]
     terminal = _one(traces[-1], 'workflow_completed')
     terminal_data = terminal['data'] if terminal else {}

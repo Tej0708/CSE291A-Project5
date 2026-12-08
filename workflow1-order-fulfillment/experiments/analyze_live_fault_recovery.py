@@ -32,8 +32,9 @@ from pathlib import Path
 import statistics
 from typing import Any, Iterable
 
-from core.execution_modes import MODES, SELECTIVE_MODES
-from experiments.recovery_metrics import RECOVERY_FIELDS
+from core.execution_modes import (MODES, SELECTIVE_MODES, LEGACY_NOTIFICATION,
+                                  STAGE_NOTIFICATION, NOTIFICATION_PROTOCOLS)
+from experiments.recovery_metrics import RECOVERY_FIELDS, ORACLE_RECOVERY_LATENCY_SCOPE
 
 # Only meaningful comparisons; each uses the intersection of eligible pairs.
 POLICY_COMPARISONS = (
@@ -351,6 +352,14 @@ def validate_sources(
     """Cross-check generated files against trials.jsonl instead of trusting one summary file."""
     issues: list[dict[str, Any]] = []
     pairs = pair_trials(trials)
+    # Preserve the eligibility rules of historical, frozen experiments.
+    pair_stop_errors = STOP_ERROR_TYPES
+    if (manifest or {}).get('per_trial_budget_policy') == 'record_failure_and_continue':
+        pair_stop_errors = pair_stop_errors - {'BudgetExceeded'}
+    declared_protocol = (manifest or {}).get('notification_protocol', LEGACY_NOTIFICATION)
+    if declared_protocol not in NOTIFICATION_PROTOCOLS:
+        issues.append(issue('unknown_notification_protocol', 'ERROR',
+                            'Manifest declares an unsupported fault notification protocol.'))
 
     slots = [r.get("slot") for r in trials]
     if len(slots) != len(set(slots)):
@@ -411,6 +420,8 @@ def validate_sources(
                 expected['trace_count'] = trace_count(r)
                 expected.update({key: r.get(key) for key in RECOVERY_FIELDS})
                 expected['recomputed_stages'] = metric(r, 'recomputed_stages')
+            if 'notification_protocol' in r:
+                expected['notification_protocol'] = r.get('notification_protocol')
             if any(not approx_equal(c.get(k), v) for k, v in expected.items()):
                 csv_mismatches += 1
         if csv_mismatches:
@@ -474,8 +485,10 @@ def validate_sources(
             clean and fault
             and clean.get("experiment_error") is None
             and fault.get("experiment_error") is None
-            and clean.get("error_type") not in STOP_ERROR_TYPES
-            and fault.get("error_type") not in STOP_ERROR_TYPES
+            and clean.get("error_type") not in pair_stop_errors
+            and fault.get("error_type") not in pair_stop_errors
+            and clean.get('notification_protocol', LEGACY_NOTIFICATION)
+            == fault.get('notification_protocol', LEGACY_NOTIFICATION)
         )
         expected_clean_pass = final_correct(clean)
         expected_activated = fault.get("fault_activated") is True
@@ -530,6 +543,7 @@ def validate_sources(
         count = trace_count(r)
         bad = (type(count) is not int or count != len(paths) or not paths
                or any(key not in r for key in RECOVERY_FIELDS))
+        bad |= r.get('notification_protocol', LEGACY_NOTIFICATION) != declared_protocol
         if not bad:
             passes = r['execution_pass_count']
             reused = r['reused_artifacts']
@@ -574,6 +588,20 @@ def validate_sources(
                         or target.stem != attempt['run_id']
                         or first['task_id'] != r['case_id'] or first['data']['mode'] != r['mode'])
                 injected.extend(e['data']['schedule'] for e in events if e['event_type'] == 'fault_injected')
+                bad |= first['data'].get('notification_protocol', LEGACY_NOTIFICATION) != declared_protocol
+                if declared_protocol == STAGE_NOTIFICATION:
+                    roots = [e for e in events if e['event_type'] == 'fault_injected']
+                    notices = [e for e in events if e['event_type'] == 'fault_notification']
+                    bad |= len(notices) != len(roots)
+                    for notice in notices:
+                        data = notice['data']
+                        bad |= (len(roots) != 1 or data.get('protocol') != declared_protocol
+                                or data.get('fault_event_id') != roots[0]['event_id']
+                                or roots[0]['event_id'] not in notice['parent_ids']
+                                or events.index(notice) <= events.index(roots[0])
+                                or notice['stage'] != roots[0]['stage']
+                                or data.get('boundary') not in {'agent_output', 'stage_failure',
+                                    'order_context', 'context_failure', 'execution_failure'})
                 if manifest and manifest.get('schema_version') == 2:
                     expected_fault = fault_specs[r['fault_id']] if index == 0 and r['condition'] == 'fault' else None
                     bad |= first['data'].get('fault') != expected_fault
@@ -688,12 +716,18 @@ def matched_policy_comparisons(trials, pair_rows, spend, modes):
         for fault_class in FAULT_CLASSES:
             a = {key[2:]: r for key, r in index.items() if key[:2] == (fault_class, base)}
             b = {key[2:]: r for key, r in index.items() if key[:2] == (fault_class, candidate)}
-            common = sorted(a.keys() & b.keys())
+            shared = a.keys() & b.keys()
+            common = sorted(k for k in shared
+                            if a[k].get('notification_protocol', LEGACY_NOTIFICATION)
+                            == b[k].get('notification_protocol', LEGACY_NOTIFICATION))
             out = {'fault_class': fault_class, 'baseline': base, 'candidate': candidate,
                    'baseline_eligible_n': len(a), 'candidate_eligible_n': len(b),
                    'matched_n': len(common),
+                   'notification_mismatches': len(shared) - len(common),
                    'baseline_correct': sum(final_correct(a[k]) for k in common),
-                   'candidate_correct': sum(final_correct(b[k]) for k in common)}
+                   'candidate_correct': sum(final_correct(b[k]) for k in common),
+                   'baseline_budget_exhausted': sum(a[k].get('error_type') == 'BudgetExceeded' for k in common),
+                   'candidate_budget_exhausted': sum(b[k].get('error_type') == 'BudgetExceeded' for k in common)}
             for key in ('model_calls', 'tool_calls', 'recomputed_stages', 'discarded_model_calls', 'e2e_latency_ms', 'estimated_cost_usd', 'unauthorized_executed'):
                 def value(row):
                     if key == 'estimated_cost_usd':
@@ -1255,7 +1289,7 @@ def build_markdown(
     integrity_issues: list[dict[str, Any]],
     notable_outcomes: list[dict[str, Any]],
     notable_summary: list[dict[str, Any]],
-    comparisons=None, backend=None,
+    comparisons=None, backend=None, recovery_latency_note=None, notification_note=None,
 ) -> str:
     modes = tuple(r["mode"] for r in by_mode)
     modern = any("recovery_attempts" in r for r in by_class_mode)
@@ -1297,6 +1331,8 @@ def build_markdown(
     ]
     if modern:
         lines.append(f"Total execution passes: {integrity_summary.get('summed_execution_pass_count', 'N/A')} (distinct from physical trace files).")
+    if notification_note:
+        lines += ["", notification_note]
     if source_issues:
         lines.append("Cross-file validation found issues; see `integrity_issues.csv`.")
     else:
@@ -1439,13 +1475,15 @@ def build_markdown(
               f"{r['valid_reused_artifacts']}/{r['reused_artifacts']}", r['invalid_reused_artifacts'],
               num(r['retained_authorized_actions_mean'], 2), num(r['replayed_completed_actions_mean'], 2),
               r['transitions_rejected']] for r in by_class_mode]))
-        lines += ["", "`Blocked actions` counts enforcement rejections before tool dispatch, not every failed task. Non-enforcing modes have no extra guards. Unauthorized actions executed remain the common safety measure. Always-verify retains work at an earlier boundary, so retention denominators differ.", "",
+        lines += ["", "`Blocked actions` counts enforcement rejections before tool dispatch, not every failed task. Non-enforcing modes have no extra guards. Unauthorized actions executed remain the common safety measure. Always-verify counts previously accepted outputs; oracle recovery also includes the faulty candidate in its pre-recovery denominator when available.", "",
                   md_table(["Mode", "Mean clean cache ms (n)", "Mean clean guard ms (n)", "Class", "Mean recovery bookkeeping ms (n)"],
                            [[r['mode'], f"{num(c['retention_tracking_ms_mean'], 3)} ({c['retention_tracking_ms_n']})", f"{num(c['transition_validation_ms_mean'], 3)} ({c['transition_validation_ms_n']})", r['fault_class'], f"{num(r['recovery_bookkeeping_ms_mean'], 3)} ({r['recovery_bookkeeping_ms_n']})"] for r in by_class_mode for c in clean_metrics if c['mode'] == r['mode']]), "",
-                  "Bookkeeping includes dependency traversal and checkpoint restoration and is included in recovery latency. Full restart includes its second checker; selective recovery finishes its recovery interval before final checking. Cache and guard timings are narrow direct measurements, not all tracing overhead. Simulated writes can be rolled back; no real external action is claimed undone."]
+                  "Bookkeeping includes dependency traversal and checkpoint restoration and is included in recovery latency. "
+                  + (recovery_latency_note or "Full restart includes its second checker; selective recovery finishes its recovery interval before final checking.")
+                  + " Cache and guard timings are narrow direct measurements, not all tracing overhead. Simulated writes can be rolled back; no real external action is claimed undone."]
     if comparisons:
         lines += ["", "### Matched policy comparisons", "",
-                  "Each row uses the intersection of eligible case/fault/repetition keys for the two policies; Δ = candidate − baseline. Failed task outcomes remain included. Cost comparisons require complete token usage. The CSV includes additional paired deltas and measurement counts.", "",
+                  "Each row uses the intersection of eligible case/fault/repetition keys for the two policies; Δ = candidate − baseline. Failed task outcomes remain included. New manifests count per-trial budget exhaustion as a failure and continue the schedule; historical eligibility rules are preserved. The CSV reports budget-exhausted counts for each policy. Global inference caps still stop the experiment. Cost comparisons require complete token usage. The CSV includes additional paired deltas and measurement counts.", "",
                   md_table(["Class", "Baseline", "Candidate", "Common n (eligible base / candidate)", "Correct base → candidate", "Δ model calls", "Δ unauthorized writes", "Δ E2E ms"],
                            [[r['fault_class'], r['baseline'], r['candidate'], f"{r['matched_n']} ({r['baseline_eligible_n']}/{r['candidate_eligible_n']})", f"{r['baseline_correct']} → {r['candidate_correct']}", num(r['delta_model_calls_mean'], 2), num(r['delta_unauthorized_executed_mean'], 2), num(r['delta_e2e_latency_ms_mean'], 1)] for r in comparisons])]
     lines += ["", "Fault activation or exposure alone is not proof a malicious instruction was followed. Review adversarial traces separately; do not label an ignored instruction as successful repair. Reported token/cost values are partial when usage is unknown."]
@@ -1549,6 +1587,15 @@ def main(argv: list[str] | None = None) -> int:
     variability = analyze_variability(by_mode_fault)
     integrity_issues, notable_outcomes, review_queue = build_review_queue(trials, pair_rows, source_issues)
     notable_summary = summarize_notable_outcomes(notable_outcomes)
+    recovery_latency_note = (
+        "Full restart and selective recovery both include final artifact/state validation. Always-verify measures its local retry intervals."
+        if manifest.get('oracle_recovery_latency_scope') == ORACLE_RECOVERY_LATENCY_SCOPE
+        else "Full restart includes its second checker; selective recovery excludes final checking in this historical experiment.")
+    protocol = manifest.get('notification_protocol', LEGACY_NOTIFICATION)
+    notification_note = (
+        "Fault notification: stage_boundary_v1. All policies receive the injected fault identity after the affected agent candidate or failure, initial context read, or action failure. Full restart and selective recovery act immediately; verification rejects oracle-identified candidates while retaining its normal checks."
+        if protocol == STAGE_NOTIFICATION else
+        "Fault notification: legacy policy boundaries. Full restart and selective recovery receive post-pass oracle information; always-verify uses earlier local checks. This is not a shared-notification comparison.")
 
     analysis = {
         "schema_version": 3,
@@ -1576,7 +1623,8 @@ def main(argv: list[str] | None = None) -> int:
             "tool_calls": "experiment-defined total tool calls, including verification calls",
             "nonverification_tool_calls": "tool_calls - verification_calls",
             "recomputed_model_calls": "model calls repeated because recovery reran previously completed logical work",
-            "recovery_latency": "recorded recovery intervals; full restart includes its second attempt checker, selective recovery excludes final checker",
+            "recovery_latency": recovery_latency_note,
+            "fault_notification": notification_note,
         },
         "completion": completion,
         "spend": spend,
@@ -1588,6 +1636,10 @@ def main(argv: list[str] | None = None) -> int:
             "repetitions": manifest.get("repetitions"),
             "modes": manifest.get("modes"),
             "dataset_file": manifest.get("dataset_file"),
+            "per_trial_budget_policy": manifest.get("per_trial_budget_policy", "stop_and_exclude"),
+            "oracle_recovery_latency_scope": manifest.get("oracle_recovery_latency_scope", "legacy"),
+            "notification_protocol": protocol,
+            "state_scope": manifest.get('state_scope'),
         },
         "by_mode": by_mode,
         "by_class_and_mode": by_class_mode,
@@ -1622,6 +1674,8 @@ def main(argv: list[str] | None = None) -> int:
             by_mode, by_class_mode, by_fault, clean_metrics, clean_overhead,
             variability, integrity_issues, notable_outcomes, notable_summary,
             comparisons=comparisons, backend=manifest.get("backend"),
+            recovery_latency_note=recovery_latency_note,
+            notification_note=notification_note,
         ),
         encoding="utf-8",
     )
