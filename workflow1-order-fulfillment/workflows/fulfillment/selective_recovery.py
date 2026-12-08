@@ -218,7 +218,7 @@ def recover_known_fault(runner, fault_event_id):
 
 
 def run_selective_recovery(runner):
-    """Use the same post-attempt oracle trigger and retry policy as full restart."""
+    """Recover at the declared oracle boundary with full restart's retry guards."""
     runner.execute_pass()
     detected = runner.injector.applied
     fault_id = runner.injector.event_id

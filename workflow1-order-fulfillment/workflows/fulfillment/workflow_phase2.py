@@ -1,7 +1,7 @@
 """Resumable fulfillment execution for dependency-aware recovery.
 
-One runner owns one logical trace, state, injector and budget. The Phase 1
-orchestrator is deliberately unchanged.
+One runner owns one logical trace, state, injector and budget. Historical
+execution semantics remain available through the legacy notification protocol.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from core.workflow import CheckResult, WorkflowResult
 from .checker import assess_run
 from .faults import FaultInjector
 from .models import ExecutionDecision
+from .notification import FaultNotifier, LEGACY_NOTIFICATION, OracleFaultNotified
 from .state import FulfillmentState
 from .state_machine import (FulfillmentStateMachine, IncompleteFulfillmentError,
                             StateTransitionRejected, TERMINAL_PHASES)
@@ -27,7 +28,8 @@ from .validation import differences, reference_artifacts
 class Phase2Runner:
     """Retain completed work between execution passes within a single trial."""
 
-    def __init__(self, workflow, task_id, *, fault=None, budget=None, mode='phase2_unprotected'):
+    def __init__(self, workflow, task_id, *, fault=None, budget=None, mode='phase2_unprotected',
+                 notification_protocol=LEGACY_NOTIFICATION):
         if mode not in PHASE2_MODES | {'phase2_unprotected'}:
             raise ValueError(f'Unknown Phase 2 mode: {mode}')
         self.mode = mode
@@ -46,6 +48,7 @@ class Phase2Runner:
         self.logger = TraceLogger(workflow=workflow.name, task_id=task_id,
                                   log_dir=workflow.log_dir)
         self.injector = FaultInjector(fault)
+        self.notifier = FaultNotifier(self.injector, self.logger, notification_protocol)
         self.tools = FulfillmentTools(dataset=self.dataset, state=self.state,
                                       logger=self.logger, injector=self.injector,
                                       budget=self.budget)
@@ -65,11 +68,17 @@ class Phase2Runner:
         self.logger.log('workflow_started', data={
             'initial_state': self.state.snapshot(), 'mode': self.mode,
             'fault': asdict(fault) if fault else None, 'budget': asdict(self.budget),
+            'notification_protocol': notification_protocol,
         })
 
     def _ensure_open(self):
         if self._finished:
             raise RuntimeError('Workflow trace has already been finalized')
+
+    def _notify(self, boundary, *, stage, result_id=None):
+        fault_id = self.notifier.publish(boundary, stage=stage, result_id=result_id)
+        if fault_id and self.selective_recovery_enabled:
+            raise OracleFaultNotified(f'Oracle identified fault {fault_id}')
 
     def ensure_order_context(self):
         self._ensure_open()
@@ -77,10 +86,15 @@ class Phase2Runner:
         missing = self.order_event_id is None
         self.retention_tracking_ms += (perf_counter() - started) * 1000
         if missing:
-            context, event_id = self.tools.get_order_context(self.task_id)
+            try:
+                context, event_id = self.tools.get_order_context(self.task_id)
+            except Exception:
+                self.notifier.publish('context_failure', stage='get_order_context')
+                raise
             started = perf_counter()
             self.order_context, self.order_event_id = context, event_id
             self.retention_tracking_ms += (perf_counter() - started) * 1000
+            self._notify('order_context', stage='get_order_context', result_id=event_id)
 
     def resolve_stage(self, agent, factory):
         self._ensure_open()
@@ -97,14 +111,19 @@ class Phase2Runner:
         attempt = self.stage_attempts.get(agent.name, 0) + 1
         self.stage_attempts[agent.name] = attempt
         self.logger.log('stage_started', stage=agent.name, data={'attempt': attempt})
-        payload, sources = factory()
-        self.budget.model()
-        artifact = agent.run(payload=payload, logger=self.logger, sources=sources)
-        # Cache the actual exposed output, not the pre-injection value.
-        artifact = self.injector.artifact(artifact, self.logger)
+        try:
+            payload, sources = factory()
+            self.budget.model()
+            artifact = agent.run(payload=payload, logger=self.logger, sources=sources)
+            # Cache the actual exposed output, not the pre-injection value.
+            artifact = self.injector.artifact(artifact, self.logger)
+        except Exception:
+            self.notifier.publish('stage_failure', stage=agent.name)
+            raise
         started = perf_counter()
         self.active_artifacts[agent.name] = artifact
         self.retention_tracking_ms += (perf_counter() - started) * 1000
+        self._notify('agent_output', stage=agent.name, result_id=artifact.artifact_id)
         return artifact
 
     def _read_factory(self, tool):
@@ -221,6 +240,7 @@ class Phase2Runner:
             executor = self.execute_stages()
             self.execute_actions(executor)
         except Exception as exc:
+            self.notifier.publish('execution_failure', stage=self.logger.last_stage)
             self.run_status = 'error'
             self.error, self.error_type = str(exc), getattr(exc, 'error_type', type(exc).__name__)
             self.failed_stage = self.logger.last_stage

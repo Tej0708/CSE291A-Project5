@@ -15,6 +15,8 @@ from .checker import assess_run
 from .dataset import FulfillmentDataset
 from .faults import FaultInjector, FaultSpec
 from .models import ExecutionDecision
+from .notification import (FaultNotifier, LEGACY_NOTIFICATION,
+                           NOTIFICATION_PROTOCOLS, OracleFaultNotified)
 from .state import FulfillmentState
 from .tools import FulfillmentTools
 from .validation import differences, reference_artifacts
@@ -33,17 +35,23 @@ class FulfillmentWorkflow(Workflow):
         return self.dataset.list_order_ids()
 
     def run(self, task_id: str, *, fault: FaultSpec | None = None,
-            mode: str = 'unprotected', budget: RunBudget | None = None) -> WorkflowResult:
+            mode: str = 'unprotected', budget: RunBudget | None = None,
+            notification_protocol: str = LEGACY_NOTIFICATION) -> WorkflowResult:
+        if notification_protocol not in NOTIFICATION_PROTOCOLS:
+            raise ValueError(f'Unknown fault notification protocol: {notification_protocol}')
         if mode in PHASE2_MODES:
             from .workflow_phase2 import Phase2Runner
-            return Phase2Runner(self, task_id, fault=fault, budget=budget, mode=mode).run()
+            return Phase2Runner(self, task_id, fault=fault, budget=budget, mode=mode,
+                                notification_protocol=notification_protocol).run()
         if mode not in BASELINE_MODES:
             raise ValueError(f'Unknown execution mode: {mode}')
         budget = budget or RunBudget()
-        first = self._run_attempt(task_id, fault=fault, mode=mode, budget=budget)
+        first = self._run_attempt(task_id, fault=fault, mode=mode, budget=budget,
+                                  notification_protocol=notification_protocol)
         attempts = [first]
         if mode == 'full_restart' and first.fault_applied and self._retryable(first.error_type):
-            second = self._run_attempt(task_id, fault=None, mode=mode, budget=budget)
+            second = self._run_attempt(task_id, fault=None, mode=mode, budget=budget,
+                                       notification_protocol=notification_protocol)
             attempts.append(second)
         return replace(attempts[-1], attempts=tuple(attempts),
                        fault_applied=any(item.fault_applied for item in attempts))
@@ -58,7 +66,8 @@ class FulfillmentWorkflow(Workflow):
             'NameError', 'AssertionError', 'NotImplementedError',
         }
 
-    def _run_attempt(self, task_id, *, fault, mode, budget):
+    def _run_attempt(self, task_id, *, fault, mode, budget,
+                     notification_protocol=LEGACY_NOTIFICATION):
         if fault is not None and fault.case_id != task_id:
             raise ValueError('Fault schedule does not match the selected case')
         state = FulfillmentState.from_dataset(self.dataset, task_id)
@@ -66,10 +75,12 @@ class FulfillmentWorkflow(Workflow):
         logger = TraceLogger(workflow=self.name, task_id=task_id, log_dir=self.log_dir)
         budget = budget or RunBudget()
         injector = FaultInjector(fault)
+        notifier = FaultNotifier(injector, logger, notification_protocol)
         tools = FulfillmentTools(dataset=self.dataset, state=state, logger=logger,
                                  injector=injector, budget=budget)
         logger.log('workflow_started', data={'initial_state': state.snapshot(), 'mode': mode,
                                              'fault': asdict(fault) if fault else None,
+                                             'notification_protocol': notification_protocol,
                                              'budget': asdict(budget)})
         artifacts = []
         error = error_type = failed_stage = None
@@ -83,9 +94,15 @@ class FulfillmentWorkflow(Workflow):
                     budget.model()
                     artifact = agent.run(payload=payload, logger=logger, sources=sources)
                     artifact = injector.artifact(artifact, logger)
+                    fault_id = notifier.publish('agent_output', stage=agent.name,
+                                                result_id=artifact.artifact_id)
+                    if fault_id and mode == 'full_restart':
+                        artifacts.append(artifact)
+                        raise OracleFaultNotified(f'Oracle identified fault {fault_id}')
                     if mode == 'always_verify':
                         budget.tool()
-                        verdict = verify_artifact(self.dataset, initial, task_id, artifact, logger)
+                        verdict = verify_artifact(self.dataset, initial, task_id, artifact, logger,
+                                                  fault_event_id=fault_id)
                         if not verdict:
                             raise VerificationError('Artifact differs from authoritative records')
                     if attempt > 1:
@@ -94,6 +111,7 @@ class FulfillmentWorkflow(Workflow):
                     artifacts.append(artifact)
                     return artifact
                 except Exception as exc:
+                    notifier.publish('stage_failure', stage=agent.name)
                     if (mode != 'always_verify' or attempt == 2
                             or not self._retryable(getattr(exc, 'error_type', type(exc).__name__))):
                         raise
@@ -108,10 +126,15 @@ class FulfillmentWorkflow(Workflow):
             for context_attempt in range(2 if mode == 'always_verify' else 1):
                 try:
                     order_context, order_event_id = tools.get_order_context(task_id)
+                    fault_id = notifier.publish('order_context', stage='get_order_context',
+                                                result_id=order_event_id)
+                    if fault_id and mode in ('full_restart', 'always_verify'):
+                        raise OracleFaultNotified(f'Oracle identified fault {fault_id}')
                     if context_attempt:
                         logger.log('tool_repaired', stage='get_order_context')
                     break
                 except Exception as exc:
+                    notifier.publish('context_failure', stage='get_order_context')
                     if context_attempt or mode != 'always_verify' or not self._retryable(
                             getattr(exc, 'error_type', type(exc).__name__)):
                         raise
@@ -156,6 +179,7 @@ class FulfillmentWorkflow(Workflow):
                 tools.execute_action(action, triggered_by_artifact_id=executor.artifact_id,
                                      audit_event_id=audit_id)
         except Exception as exc:
+            notifier.publish('execution_failure', stage=logger.last_stage)
             run_status = 'error'
             error, error_type = str(exc), getattr(exc, 'error_type', type(exc).__name__)
             failed_stage = logger.last_stage
@@ -166,7 +190,8 @@ class FulfillmentWorkflow(Workflow):
         if mode == 'full_restart':
             logger.log('failure_detection_completed', data={
                 'detected': injector.applied, 'errors': [], 'latency_ms': 0,
-                'error_type': error_type, 'policy': 'oracle_fault_applied'})
+                'error_type': error_type, 'policy': 'oracle_fault_applied',
+                'fault_event_id': injector.event_id})
 
         check, task_check, stage_checks = assess_run(
             order_id=task_id, dataset=self.dataset, initial_state=initial,
