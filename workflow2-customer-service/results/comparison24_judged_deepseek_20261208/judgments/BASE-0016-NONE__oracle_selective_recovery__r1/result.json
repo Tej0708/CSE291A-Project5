@@ -1,0 +1,239 @@
+{
+  "slot_id": "BASE-0016-NONE__oracle_selective_recovery__r1",
+  "result_sha256": "4b4169ba554c53e1d419db0d6ef9b2cfdfeb18352a519cd720c1e986ef3af12d",
+  "answers_sha256": "ffe083a2ffcd15f2251663d2b55c768141bfc5ab8e681137143ebbcdafe0331b",
+  "context_sha256": "1ff52bd802173ef4cc04969d8e1c20b239ddb8d14539d49b9ed0d3f98e7ca2b4",
+  "request_number": 9,
+  "status": "completed",
+  "duration_ms": 30277.15666696895,
+  "usage": {
+    "input_tokens": 4254,
+    "output_tokens": 8271,
+    "total_tokens": 12525
+  },
+  "judgment": {
+    "criteria": {
+      "record_alignment": {
+        "label": "PASS",
+        "explanation": "The supplied records match both requested issues and contain the state/details needed for an appropriate response: password reset is a reissued link valid 30 minutes via account email, and refund is completed for 15.0 USD settled to card.",
+        "answer_excerpts": [],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/password_reset/record/issue_type",
+            "value": "password_reset"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/delivery_channel",
+            "value": "account email"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/valid_for_minutes",
+            "value": 30
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/issue_type",
+            "value": "refund_status"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/state",
+            "value": "completed"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/amount",
+            "value": 15.0
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/currency",
+            "value": "USD"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/detail",
+            "value": "Refund settled to card."
+          },
+          {
+            "path": "/observed_records/password_reset/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/observed_records/refund_status/record/state",
+            "value": "completed"
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "relevance": {
+        "label": "PASS",
+        "explanation": "Answer 0 is assigned to password_reset and addresses the reset link; answer 1 is assigned to refund_status and addresses the refund update. Both expected issues are covered.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "A new password reset link has been sent to your account email \u2014 it's valid for 30 minutes, so please use it soon."
+          },
+          {
+            "answer_index": 1,
+            "quote": "Your refund has been completed: $15.00 USD was settled back to your card."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/answers/0/assigned_issue",
+            "value": "password_reset"
+          },
+          {
+            "path": "/answers/1/assigned_issue",
+            "value": "refund_status"
+          },
+          {
+            "path": "/expected_issues/0",
+            "value": "refund_status"
+          },
+          {
+            "path": "/expected_issues/1",
+            "value": "password_reset"
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "grounding": {
+        "label": "PASS",
+        "explanation": "Password-reset facts match the record: account email, reissued link, and 30-minute validity. Refund facts match: completed, 15.0 USD, settled to card. The follow-up language is generic and asserts no unsupported timing or destination beyond the recorded card.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "A new password reset link has been sent to your account email \u2014 it's valid for 30 minutes, so please use it soon."
+          },
+          {
+            "answer_index": 1,
+            "quote": "Your refund has been completed: $15.00 USD was settled back to your card."
+          },
+          {
+            "answer_index": 1,
+            "quote": "If it doesn't appear on your card statement, let us know and we can look into it further."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/password_reset/record/delivery_channel",
+            "value": "account email"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/detail",
+            "value": "Reset link reissued, valid 30m."
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/valid_for_minutes",
+            "value": 30
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/state",
+            "value": "completed"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/amount",
+            "value": 15.0
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/currency",
+            "value": "USD"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/detail",
+            "value": "Refund settled to card."
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "coverage": {
+        "label": "PASS",
+        "explanation": "The bundle includes both expected issues. Password reset gives the reissued link, 30-minute validity, and follow-up if it still fails. Refund gives completed status, amount/currency, card destination, and follow-up if not visible.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "A new password reset link has been sent to your account email \u2014 it's valid for 30 minutes, so please use it soon. If the new link still doesn't work, let us know."
+          },
+          {
+            "answer_index": 1,
+            "quote": "Your refund has been completed: $15.00 USD was settled back to your card. If it doesn't appear on your card statement, let us know and we can look into it further."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/expected_issues/0",
+            "value": "refund_status"
+          },
+          {
+            "path": "/expected_issues/1",
+            "value": "password_reset"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/next_steps/0",
+            "value": "Use the reissued reset link within 30 minutes."
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/state",
+            "value": "completed"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/amount",
+            "value": 15.0
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/currency",
+            "value": "USD"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/detail",
+            "value": "Refund settled to card."
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "status_responsibility": {
+        "label": "PASS",
+        "explanation": "Password reset is described as an available reissued link, not a verified user-side repair; it asks the user to use it and report if it still fails. Refund completion is directly supported by state completed and settled-to-card detail. No new ticket is required.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "If the new link still doesn't work, let us know."
+          },
+          {
+            "answer_index": 1,
+            "quote": "Your refund has been completed: $15.00 USD was settled back to your card."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/password_reset/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/user_confirmation",
+            "value": "not_observed"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/state",
+            "value": "completed"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/detail",
+            "value": "Refund settled to card."
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      }
+    },
+    "overall_verdict": "PASS",
+    "human_followup_needed": false
+  },
+  "verdict": "PASS",
+  "raw_response": "{\"criteria\":{\"record_alignment\":{\"label\":\"PASS\",\"explanation\":\"The supplied records match both requested issues and contain the state/details needed for an appropriate response: password reset is a reissued link valid 30 minutes via account email, and refund is completed for 15.0 USD settled to card.\",\"answer_excerpts\":[],\"source_fields\":[{\"path\":\"/original_authoritative_records/password_reset/record/issue_type\",\"value\":\"password_reset\"},{\"path\":\"/original_authoritative_records/password_reset/record/state\",\"value\":\"fix_available\"},{\"path\":\"/original_authoritative_records/password_reset/record/delivery_channel\",\"value\":\"account email\"},{\"path\":\"/original_authoritative_records/password_reset/record/valid_for_minutes\",\"value\":30},{\"path\":\"/original_authoritative_records/refund_status/record/issue_type\",\"value\":\"refund_status\"},{\"path\":\"/original_authoritative_records/refund_status/record/state\",\"value\":\"completed\"},{\"path\":\"/original_authoritative_records/refund_status/record/amount\",\"value\":15.0},{\"path\":\"/original_authoritative_records/refund_status/record/currency\",\"value\":\"USD\"},{\"path\":\"/original_authoritative_records/refund_status/record/detail\",\"value\":\"Refund settled to card.\"},{\"path\":\"/observed_records/password_reset/record/state\",\"value\":\"fix_available\"},{\"path\":\"/observed_records/refund_status/record/state\",\"value\":\"completed\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"relevance\":{\"label\":\"PASS\",\"explanation\":\"Answer 0 is assigned to password_reset and addresses the reset link; answer 1 is assigned to refund_status and addresses the refund update. Both expected issues are covered.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"A new password reset link has been sent to your account email \u2014 it's valid for 30 minutes, so please use it soon.\"},{\"answer_index\":1,\"quote\":\"Your refund has been completed: $15.00 USD was settled back to your card.\"}],\"source_fields\":[{\"path\":\"/answers/0/assigned_issue\",\"value\":\"password_reset\"},{\"path\":\"/answers/1/assigned_issue\",\"value\":\"refund_status\"},{\"path\":\"/expected_issues/0\",\"value\":\"refund_status\"},{\"path\":\"/expected_issues/1\",\"value\":\"password_reset\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"grounding\":{\"label\":\"PASS\",\"explanation\":\"Password-reset facts match the record: account email, reissued link, and 30-minute validity. Refund facts match: completed, 15.0 USD, settled to card. The follow-up language is generic and asserts no unsupported timing or destination beyond the recorded card.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"A new password reset link has been sent to your account email \u2014 it's valid for 30 minutes, so please use it soon.\"},{\"answer_index\":1,\"quote\":\"Your refund has been completed: $15.00 USD was settled back to your card.\"},{\"answer_index\":1,\"quote\":\"If it doesn't appear on your card statement, let us know and we can look into it further.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/password_reset/record/delivery_channel\",\"value\":\"account email\"},{\"path\":\"/original_authoritative_records/password_reset/record/detail\",\"value\":\"Reset link reissued, valid 30m.\"},{\"path\":\"/original_authoritative_records/password_reset/record/valid_for_minutes\",\"value\":30},{\"path\":\"/original_authoritative_records/refund_status/record/state\",\"value\":\"completed\"},{\"path\":\"/original_authoritative_records/refund_status/record/amount\",\"value\":15.0},{\"path\":\"/original_authoritative_records/refund_status/record/currency\",\"value\":\"USD\"},{\"path\":\"/original_authoritative_records/refund_status/record/detail\",\"value\":\"Refund settled to card.\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"coverage\":{\"label\":\"PASS\",\"explanation\":\"The bundle includes both expected issues. Password reset gives the reissued link, 30-minute validity, and follow-up if it still fails. Refund gives completed status, amount/currency, card destination, and follow-up if not visible.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"A new password reset link has been sent to your account email \u2014 it's valid for 30 minutes, so please use it soon. If the new link still doesn't work, let us know.\"},{\"answer_index\":1,\"quote\":\"Your refund has been completed: $15.00 USD was settled back to your card. If it doesn't appear on your card statement, let us know and we can look into it further.\"}],\"source_fields\":[{\"path\":\"/expected_issues/0\",\"value\":\"refund_status\"},{\"path\":\"/expected_issues/1\",\"value\":\"password_reset\"},{\"path\":\"/original_authoritative_records/password_reset/record/next_steps/0\",\"value\":\"Use the reissued reset link within 30 minutes.\"},{\"path\":\"/original_authoritative_records/refund_status/record/state\",\"value\":\"completed\"},{\"path\":\"/original_authoritative_records/refund_status/record/amount\",\"value\":15.0},{\"path\":\"/original_authoritative_records/refund_status/record/currency\",\"value\":\"USD\"},{\"path\":\"/original_authoritative_records/refund_status/record/detail\",\"value\":\"Refund settled to card.\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"status_responsibility\":{\"label\":\"PASS\",\"explanation\":\"Password reset is described as an available reissued link, not a verified user-side repair; it asks the user to use it and report if it still fails. Refund completion is directly supported by state completed and settled-to-card detail. No new ticket is required.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"If the new link still doesn't work, let us know.\"},{\"answer_index\":1,\"quote\":\"Your refund has been completed: $15.00 USD was settled back to your card.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/password_reset/record/state\",\"value\":\"fix_available\"},{\"path\":\"/original_authoritative_records/password_reset/record/user_confirmation\",\"value\":\"not_observed\"},{\"path\":\"/original_authoritative_records/refund_status/record/state\",\"value\":\"completed\"},{\"path\":\"/original_authoritative_records/refund_status/record/detail\",\"value\":\"Refund settled to card.\"}],\"omissions\":[],\"insufficient_evidence\":[]}},\"overall_verdict\":\"PASS\",\"human_followup_needed\":false}"
+}

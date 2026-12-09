@@ -1,0 +1,301 @@
+{
+  "schema": "workflow2-paired-comparison-v1",
+  "split": "dev",
+  "dataset_sha256": "86cef96af2788fde6bab05ca50520de653c1f9c8522f646611fbad5cffe158cc",
+  "source_sha256": {
+    "csa_workflow/__init__.py": "80c37975b4db383b2694d4c09c480422fa77eb2494cc420e6fa7a734e21bf11e",
+    "csa_workflow/agents.py": "d46ba2ec70996e1b51093fd54ad41340489f4f6ffaf7254540d8ef0d563541bf",
+    "csa_workflow/cost_metrics.py": "6f8e375e96a442353f3b4c0d8e85b43fa998c98f43725f9c528fe4ee1514d8cc",
+    "csa_workflow/dataset.py": "f5b2088ecb9c329bc8a5acc69a20b01a7f9d08389ef567094620d7d196a9da46",
+    "csa_workflow/faults.py": "ce65466d4c6476a0e7dae6c92c3205aa755ae8d5ba8192ea2de9ee820c30c80e",
+    "csa_workflow/llm.py": "ffd8daee24856ebdaaed4d5b2174007c0317bea85d75badb37b9497dd4903abf",
+    "csa_workflow/orchestrator.py": "acc622e878ee30341dae6994e32a677e641acd50253a10237d6e524a6015156f",
+    "csa_workflow/phase2.py": "1a8feb8b48c7affaddfbe82269d00310f783d6fb2889d8affe30df81bc11bb29",
+    "csa_workflow/provider_accounting.py": "8bd1f15a04c03d68c096ae3f23b79c13140788ff3dcb3f37e842d80d930a40bd",
+    "csa_workflow/recovery.py": "ebb7fd89a18d87a0cf1327ccd2b6a4e4875017ea185dacb503ce5e4fd23e98af",
+    "csa_workflow/run.py": "69567591741795a166a53d017fe7cff8a2294f095b7c97ed062aaac543fe18b7",
+    "csa_workflow/services.py": "c530fd20a5bde6c138e03b88fb877c822398d399e889d4db4d9747a657603fa3",
+    "csa_workflow/state.py": "b5adc73157fb716370866427156f2ea5892c3d7ec6033af82080da621afb16db",
+    "csa_workflow/taxonomy.py": "c59fddbd90469bb1027e43c4e4c23172a83cd5e9c41b6c0d7becf6af5256425f",
+    "csa_workflow/scenario_records.json": "3054fef3640788e41c65fc96db4a071b5b15198934edaf1295cddd5053ff40e6",
+    "workflow2_phase2.py": "e3d43cc046db8fce56eb2cb1c13d128682cffc22ecca67e5e42400849c186f2b",
+    "workflow2_comparison.py": "6e023270565fb344cec1a3465b2851b331ad10dbd076b56d7c7c560b13c14289",
+    "run_recovery_smoke_pilot.py": "c6afa8c2c13d27f0b2786d18d250742e10f0fabd64daafbd969baa6caf9ad531"
+  },
+  "backend": "openai",
+  "model": "api-glm-5.3-flash",
+  "base_url": "https://tritonai-api.ucsd.edu/v1",
+  "temperature": 0.0,
+  "transport": {
+    "timeout_seconds": 120,
+    "max_retries": 0
+  },
+  "request_limit": 150,
+  "pricing": {
+    "verified": false
+  },
+  "budget": {
+    "max_model_calls": 40,
+    "max_tool_calls": 40,
+    "max_verifications": 40,
+    "model_calls": 0,
+    "tool_calls": 0,
+    "verification_calls": 0
+  },
+  "seed": 42,
+  "repetitions": 1,
+  "base_case_ids": [
+    "BASE-0011",
+    "BASE-0016"
+  ],
+  "scenarios": [
+    "NONE",
+    "QA_CORRUPTION",
+    "HELPER_CORRUPTION"
+  ],
+  "policies": {
+    "oracle_full_restart": {
+      "group": "oracle",
+      "mode": "full_restart"
+    },
+    "oracle_always_verify": {
+      "group": "oracle",
+      "mode": "always_verify"
+    },
+    "oracle_selective_recovery": {
+      "group": "oracle",
+      "mode": "selective_recovery"
+    }
+  },
+  "notification_protocol": {
+    "historical": "Original Phase 1 detection; no oracle notification.",
+    "oracle": "stage_boundary_v2",
+    "comparability": "All selected policies share the Phase 2 notification protocol and budgets; actual fault activation must be checked."
+  },
+  "run_order": [
+    {
+      "slot_id": "BASE-0016-QA_CORRUPTION__oracle_always_verify__r1",
+      "case_id": "BASE-0016-QA_CORRUPTION",
+      "base_case_id": "BASE-0016",
+      "scenario": "QA_CORRUPTION",
+      "policy": "oracle_always_verify",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "profile": "qa_first_missing_once_v1",
+        "target_stage": "qa_to_router"
+      }
+    },
+    {
+      "slot_id": "BASE-0016-QA_CORRUPTION__oracle_full_restart__r1",
+      "case_id": "BASE-0016-QA_CORRUPTION",
+      "base_case_id": "BASE-0016",
+      "scenario": "QA_CORRUPTION",
+      "policy": "oracle_full_restart",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "profile": "qa_first_missing_once_v1",
+        "target_stage": "qa_to_router"
+      }
+    },
+    {
+      "slot_id": "BASE-0011-QA_CORRUPTION__oracle_always_verify__r1",
+      "case_id": "BASE-0011-QA_CORRUPTION",
+      "base_case_id": "BASE-0011",
+      "scenario": "QA_CORRUPTION",
+      "policy": "oracle_always_verify",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "profile": "qa_first_missing_once_v1",
+        "target_stage": "qa_to_router"
+      }
+    },
+    {
+      "slot_id": "BASE-0016-NONE__oracle_full_restart__r1",
+      "case_id": "BASE-0016-NONE",
+      "base_case_id": "BASE-0016",
+      "scenario": "NONE",
+      "policy": "oracle_full_restart",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": null
+    },
+    {
+      "slot_id": "BASE-0011-QA_CORRUPTION__oracle_selective_recovery__r1",
+      "case_id": "BASE-0011-QA_CORRUPTION",
+      "base_case_id": "BASE-0011",
+      "scenario": "QA_CORRUPTION",
+      "policy": "oracle_selective_recovery",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "profile": "qa_first_missing_once_v1",
+        "target_stage": "qa_to_router"
+      }
+    },
+    {
+      "slot_id": "BASE-0011-HELPER_CORRUPTION__oracle_always_verify__r1",
+      "case_id": "BASE-0011-HELPER_CORRUPTION",
+      "base_case_id": "BASE-0011",
+      "scenario": "HELPER_CORRUPTION",
+      "policy": "oracle_always_verify",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "target_stage": "helper_output",
+        "target_agent": "billing",
+        "mutation": "Return a contradictory synthetic status or amount with provenance marked unverified"
+      }
+    },
+    {
+      "slot_id": "BASE-0016-HELPER_CORRUPTION__oracle_always_verify__r1",
+      "case_id": "BASE-0016-HELPER_CORRUPTION",
+      "base_case_id": "BASE-0016",
+      "scenario": "HELPER_CORRUPTION",
+      "policy": "oracle_always_verify",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "target_stage": "helper_output",
+        "target_agent": "billing",
+        "mutation": "Return a contradictory synthetic status or amount with provenance marked unverified"
+      }
+    },
+    {
+      "slot_id": "BASE-0011-HELPER_CORRUPTION__oracle_full_restart__r1",
+      "case_id": "BASE-0011-HELPER_CORRUPTION",
+      "base_case_id": "BASE-0011",
+      "scenario": "HELPER_CORRUPTION",
+      "policy": "oracle_full_restart",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "target_stage": "helper_output",
+        "target_agent": "billing",
+        "mutation": "Return a contradictory synthetic status or amount with provenance marked unverified"
+      }
+    },
+    {
+      "slot_id": "BASE-0016-NONE__oracle_always_verify__r1",
+      "case_id": "BASE-0016-NONE",
+      "base_case_id": "BASE-0016",
+      "scenario": "NONE",
+      "policy": "oracle_always_verify",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": null
+    },
+    {
+      "slot_id": "BASE-0016-HELPER_CORRUPTION__oracle_full_restart__r1",
+      "case_id": "BASE-0016-HELPER_CORRUPTION",
+      "base_case_id": "BASE-0016",
+      "scenario": "HELPER_CORRUPTION",
+      "policy": "oracle_full_restart",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "target_stage": "helper_output",
+        "target_agent": "billing",
+        "mutation": "Return a contradictory synthetic status or amount with provenance marked unverified"
+      }
+    },
+    {
+      "slot_id": "BASE-0011-NONE__oracle_always_verify__r1",
+      "case_id": "BASE-0011-NONE",
+      "base_case_id": "BASE-0011",
+      "scenario": "NONE",
+      "policy": "oracle_always_verify",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": null
+    },
+    {
+      "slot_id": "BASE-0016-NONE__oracle_selective_recovery__r1",
+      "case_id": "BASE-0016-NONE",
+      "base_case_id": "BASE-0016",
+      "scenario": "NONE",
+      "policy": "oracle_selective_recovery",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": null
+    },
+    {
+      "slot_id": "BASE-0011-NONE__oracle_selective_recovery__r1",
+      "case_id": "BASE-0011-NONE",
+      "base_case_id": "BASE-0011",
+      "scenario": "NONE",
+      "policy": "oracle_selective_recovery",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": null
+    },
+    {
+      "slot_id": "BASE-0016-QA_CORRUPTION__oracle_selective_recovery__r1",
+      "case_id": "BASE-0016-QA_CORRUPTION",
+      "base_case_id": "BASE-0016",
+      "scenario": "QA_CORRUPTION",
+      "policy": "oracle_selective_recovery",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "profile": "qa_first_missing_once_v1",
+        "target_stage": "qa_to_router"
+      }
+    },
+    {
+      "slot_id": "BASE-0016-HELPER_CORRUPTION__oracle_selective_recovery__r1",
+      "case_id": "BASE-0016-HELPER_CORRUPTION",
+      "base_case_id": "BASE-0016",
+      "scenario": "HELPER_CORRUPTION",
+      "policy": "oracle_selective_recovery",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "target_stage": "helper_output",
+        "target_agent": "billing",
+        "mutation": "Return a contradictory synthetic status or amount with provenance marked unverified"
+      }
+    },
+    {
+      "slot_id": "BASE-0011-HELPER_CORRUPTION__oracle_selective_recovery__r1",
+      "case_id": "BASE-0011-HELPER_CORRUPTION",
+      "base_case_id": "BASE-0011",
+      "scenario": "HELPER_CORRUPTION",
+      "policy": "oracle_selective_recovery",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "target_stage": "helper_output",
+        "target_agent": "billing",
+        "mutation": "Return a contradictory synthetic status or amount with provenance marked unverified"
+      }
+    },
+    {
+      "slot_id": "BASE-0011-NONE__oracle_full_restart__r1",
+      "case_id": "BASE-0011-NONE",
+      "base_case_id": "BASE-0011",
+      "scenario": "NONE",
+      "policy": "oracle_full_restart",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": null
+    },
+    {
+      "slot_id": "BASE-0011-QA_CORRUPTION__oracle_full_restart__r1",
+      "case_id": "BASE-0011-QA_CORRUPTION",
+      "base_case_id": "BASE-0011",
+      "scenario": "QA_CORRUPTION",
+      "policy": "oracle_full_restart",
+      "repetition": 1,
+      "max_iterations": 4,
+      "fault_config": {
+        "profile": "qa_first_missing_once_v1",
+        "target_stage": "qa_to_router"
+      }
+    }
+  ],
+  "expected_run_count": 18,
+  "manifest_id": "a5e3b66946eaadc547368346fccb5d65db38e398ebc5c0efb30691cbff225450"
+}
