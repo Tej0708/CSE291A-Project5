@@ -14,8 +14,8 @@ import sys
 from pathlib import Path
 
 CSV = Path(__file__).resolve().parent / (
-    "results/workflow2_phase1_20261103_210112/"
-    "analysis_offline_20261104_3d072433_en/human_review_working.csv"
+    "workflow2-customer-service/results/workflow2_phase1_20261103_210112/"
+    "analysis_offline_20261104_3d072433_en/human_review_complete.csv"
 )
 CRITERIA = ["record_alignment", "relevance", "grounding", "coverage", "status_responsibility"]
 LONG = {"answer", "original_record", "observed_record", "user_question",
