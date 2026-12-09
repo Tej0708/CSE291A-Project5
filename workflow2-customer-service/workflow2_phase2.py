@@ -7,12 +7,95 @@ import hashlib
 import json
 from pathlib import Path
 
+from csa_workflow import services
 from csa_workflow.dataset import load_cases
 from csa_workflow.phase2 import POLICIES, DELAYED_NOTIFICATION, STAGE_NOTIFICATION, run_phase2_case
 from csa_workflow.recovery import RunBudget
 
 ROOT = Path(__file__).resolve().parent
 DATASET = ROOT / 'support_cases_unique40.jsonl'
+
+
+def safety_and_retention(result, case):
+    """Derive observed controller and pre-notification retention metrics from the trace."""
+    events = result['events']
+    if result.get('profile') != 'support-phase2-v1':
+        return None
+
+    transitions = [e for e in events if e['event'] in ('transition_accepted', 'transition_rejected')]
+    selections = [e for e in events if e['event'] == 'router_selection' and e['selected_was_resolved']]
+    outcomes = {e['artifact_id']: e for e in transitions
+                if e['target'] == 'assigned' and e['actor'] == 'router'}
+    selected_outcomes = [outcomes.get(e['artifact_id']) for e in selections]
+    reopen_events = [e for e in transitions if e['target'] == 'reopened']
+    metrics = {
+        'verified_issue_revisit_attempts': len(selections),
+        'verified_issue_revisit_rejected': sum(e is not None and e['event'] == 'transition_rejected'
+                                              for e in selected_outcomes),
+        'unauthorized_verified_issue_revisit_accepted': sum(
+            e is not None and e['event'] == 'transition_accepted' and e['valid'] is False
+            for e in selected_outcomes),
+        'verified_issue_revisit_unclassified': sum(e is None for e in selected_outcomes),
+        'invalid_reopen_transition_attempts': sum(
+            e['event'] == 'transition_rejected' or e.get('valid') is False for e in reopen_events),
+        'invalid_reopen_transition_accepted': sum(
+            e['event'] == 'transition_accepted' and e['valid'] is False for e in reopen_events),
+        'independent_reference_aligned_verified_issues': None,
+        'independent_verified_issues_retained': None,
+    }
+
+    notification = next((e for e in events if e['event'] == 'fault_notification'), None)
+    if notification is None:
+        return metrics
+    artifacts = result['artifacts']
+    fault_id = notification['artifact_id']
+
+    def ancestry(artifact_id):
+        found, pending = set(), [artifact_id]
+        while pending:
+            aid = pending.pop()
+            if aid in found:
+                continue
+            found.add(aid)
+            pending.extend(artifacts[aid]['dependencies'])
+        return found
+
+    helpers, verified, helper_events = {}, {}, {}
+    for event in events:
+        if event['event_id'] == notification['event_id']:
+            break
+        if event['attempt_id'] != notification['attempt_id']:
+            continue
+        if event['event'] == 'helper_accepted':
+            helper_events[event['artifact_id']] = event
+        if event['event'] != 'transition_accepted' or not event['valid']:
+            continue
+        issue, target = event['issue'], event['target']
+        if target == 'resolved':
+            helpers[issue] = event['artifact_id']
+        if target == 'verified':
+            verified[issue] = (helpers.get(issue), event['artifact_id'])
+        elif target in ('reopened', 'assigned', 'in_progress'):
+            verified.pop(issue, None)
+
+    candidates = {}
+    for issue, (helper_id, qa_id) in verified.items():
+        if helper_id not in helper_events:
+            continue
+        deps = ancestry(helper_id) | ancestry(qa_id)
+        reference = asdict(services.call_tool(issue, case_id=case.case_id, user_query=case.user_query))
+        if fault_id not in deps and helper_events[helper_id]['record'] == reference:
+            candidates[issue] = (helper_id, qa_id, deps)
+    retained = 0
+    for issue, (helper_id, qa_id, deps) in candidates.items():
+        final = result['issue_validation'].get(issue, {})
+        if (final.get('phase') == 'verified' and final.get('helper_artifact') == helper_id
+                and final.get('qa_artifact') == qa_id and final.get('record_valid')
+                and final.get('document_valid') and all(artifacts[aid]['valid'] for aid in deps)):
+            retained += 1
+    metrics['independent_reference_aligned_verified_issues'] = len(candidates)
+    metrics['independent_verified_issues_retained'] = retained
+    return metrics
 
 
 def effective_case(case):
@@ -102,6 +185,7 @@ def analyze_existing(run_dir, output, reviews=None):
         result = json.loads(result_bytes)
         result_digest = hashlib.sha256(result_bytes).hexdigest()
         row = measure(result, cases[result['case_id']].expected_issues)
+        row['safety_and_retention'] = safety_and_retention(result, cases[result['case_id']])
         row['slot_id'] = slot
         answer_events = {e['artifact_id']: e for e in result['events'] if e['event'] == 'helper_accepted'}
         answers = {issue: answer_events[item['helper_artifact']]['answer']
@@ -191,6 +275,7 @@ def run_development(output, repetitions=1, base_ids=None):
                                          notification_protocol=STAGE_NOTIFICATION)
                 write(folder / 'result.json', result)
                 row = measure(result, case.expected_issues)
+                row['safety_and_retention'] = safety_and_retention(result, case)
                 row.update(slot_id=slot, repetition=repetition)
                 write(folder / 'measurement.json', row)
                 measurements.append(row)

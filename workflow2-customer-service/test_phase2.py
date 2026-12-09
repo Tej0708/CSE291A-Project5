@@ -1,16 +1,18 @@
 import csv
+from copy import deepcopy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from csa_workflow.dataset import load_cases
-from csa_workflow.phase2 import IssueController, IssuePhase, POLICIES, run_phase2_case
+from csa_workflow.phase2 import (DELAYED_NOTIFICATION, STAGE_NOTIFICATION, IssueController,
+                                 IssuePhase, POLICIES, run_phase2_case)
 from csa_workflow.recovery import RunBudget, run_recovery_case
 from csa_workflow.services import ToolResult
 from csa_workflow.services import retrieve_support_text
 from csa_workflow.state import WorkflowState
-from workflow2_phase2 import analyze_existing, effective_case, run_development
+from workflow2_phase2 import analyze_existing, effective_case, run_development, safety_and_retention
 
 
 ROOT = Path(__file__).resolve().parent
@@ -55,6 +57,39 @@ class Phase2Tests(unittest.TestCase):
                 self.assertTrue(any(not a['valid'] and fault in a['dependencies']
                                     for a in result['artifacts'].values()))
 
+    def test_safety_and_retention_metrics_compare_actual_decisions(self):
+        case = CASES['BASE-0011-QA_CORRUPTION']
+        combined_result = run_phase2_case(
+            case, mode='state_machine_recovery', notification_protocol=DELAYED_NOTIFICATION)
+        combined = safety_and_retention(combined_result, case)
+        selective = safety_and_retention(run_phase2_case(
+            case, mode='selective_recovery', notification_protocol=DELAYED_NOTIFICATION), case)
+        restart = safety_and_retention(run_phase2_case(
+            case, mode='full_restart', notification_protocol=DELAYED_NOTIFICATION), case)
+        early = safety_and_retention(run_phase2_case(
+            case, mode='state_machine_recovery', notification_protocol=STAGE_NOTIFICATION), case)
+        self.assertEqual(combined['verified_issue_revisit_attempts'], 1)
+        self.assertEqual(combined['verified_issue_revisit_rejected'], 1)
+        self.assertEqual(combined['unauthorized_verified_issue_revisit_accepted'], 0)
+        self.assertEqual(selective['unauthorized_verified_issue_revisit_accepted'], 1)
+        self.assertEqual(combined['independent_reference_aligned_verified_issues'], 1)
+        self.assertEqual(combined['independent_verified_issues_retained'], 1)
+        self.assertEqual(restart['independent_reference_aligned_verified_issues'], 1)
+        self.assertEqual(restart['independent_verified_issues_retained'], 0)
+        self.assertEqual(early['verified_issue_revisit_attempts'], 0)
+        self.assertEqual(early['independent_reference_aligned_verified_issues'], 0)
+        clean_case = CASES['BASE-0011-NONE']
+        clean = safety_and_retention(run_phase2_case(clean_case), clean_case)
+        self.assertIsNone(clean['independent_reference_aligned_verified_issues'])
+        changed = deepcopy(combined_result)
+        changed['issue_validation']['duplicate_charge']['helper_artifact'] = 'another-artifact'
+        self.assertEqual(safety_and_retention(changed, case)['independent_verified_issues_retained'], 0)
+        changed = deepcopy(combined_result)
+        helper = next(e for e in changed['events']
+                      if e['event'] == 'helper_accepted' and e['issue'] == 'duplicate_charge')
+        helper['record']['record']['amount'] = -1
+        self.assertEqual(safety_and_retention(changed, case)['independent_reference_aligned_verified_issues'], 0)
+
     def test_timeout_and_prompt_fault_recover_after_notification(self):
         for kind in ('TIMEOUT', 'PROMPT_INJECTION'):
             with self.subTest(kind=kind):
@@ -80,7 +115,9 @@ class Phase2Tests(unittest.TestCase):
         original = ToolResult('ok', {'state': 'old'}, False)
         changed = ToolResult('ok', {'state': 'new'}, False)
         source = [original]
-        controller = IssueController(state, True, lambda *a, **k: None, lambda _: source[0])
+        events = []
+        controller = IssueController(state, True, lambda name, **data: events.append({'event': name, **data}),
+                                     lambda _: source[0])
         self.assertTrue(controller.transition('login_failure', IssuePhase.ASSIGNED, 'router', 'route'))
         self.assertTrue(controller.transition('login_failure', IssuePhase.IN_PROGRESS, 'helper', 'helper'))
         self.assertTrue(controller.transition('login_failure', IssuePhase.RESOLVED, 'helper', 'helper',
@@ -92,6 +129,10 @@ class Phase2Tests(unittest.TestCase):
         source[0] = changed
         self.assertTrue(controller.transition('login_failure', IssuePhase.REOPENED, 'qa', 'reopen',
                                              record=changed))
+        metrics = safety_and_retention({'profile': 'support-phase2-v1', 'events': events},
+                                       CASES['BASE-0011-NONE'])
+        self.assertEqual(metrics['invalid_reopen_transition_attempts'], 1)
+        self.assertEqual(metrics['invalid_reopen_transition_accepted'], 0)
 
     def test_budget_failure_is_retained_and_no_false_success(self):
         result = run_phase2_case(CASES['BASE-0006-HELPER_CORRUPTION'],

@@ -101,6 +101,95 @@ answer quality and recovery success remain `UNREVIEWED` until independently
 assessed. Classification gaps, unavailable scenario records, exhausted
 budgets, and failed runs are retained rather than treated as successes.
 
+### Matched experiments with an LLM judge
+
+`workflow2_judged_experiment.py` runs six oracle-notified policies: unprotected,
+full restart, always verify, state machine only, selective recovery only, and
+combined. It uses all five dataset conditions and `stage_boundary_v2`
+notification. This is a matched **oracle** comparison, not a direct matched
+comparison with the historical Phase 1 policies, which use different
+notification conditions. Early notification can prevent invalid transitions
+before downstream execution; check actual fault activation for each run.
+
+Run from this directory. The first command prepares and executes a randomized
+development matrix; the second judges its saved answers. Substitute your
+approved models, HTTPS endpoints and request limits. These examples do not
+establish a monetary budget.
+
+```bash
+python workflow2_judged_experiment.py run \
+  --output results/judged_experiment_example \
+  --workflow-model YOUR_WORKFLOW_MODEL \
+  --workflow-base-url https://YOUR_WORKFLOW_ENDPOINT/v1 \
+  --workflow-request-limit 300 \
+  --base-case BASE-0011 --base-case BASE-0016 --repetitions 1 \
+  --allow-workflow-calls
+
+python workflow2_judged_experiment.py judge \
+  --run-dir results/judged_experiment_example/workflow \
+  --output results/judged_experiment_example_judgment \
+  --judge-model YOUR_JUDGE_MODEL \
+  --judge-base-url https://YOUR_JUDGE_ENDPOINT/v1 \
+  --judge-request-limit 60 \
+  --allow-judge-calls
+```
+
+The same `judge` command accepts a previous `workflow2_comparison.py` run
+directory, including partially completed runs. The judge model and endpoint
+must be supplied explicitly; preferably use an independent model and inspect
+the recorded `same_model_as_workflow` flag. The SDK uses `JUDGE_API_KEY` if set,
+otherwise `OPENAI_API_KEY` (including the workflow's local `.env`); the selected
+credential is sent to the judge endpoint. Use only a trusted, authorized
+endpoint and a suitable key. Request limits are **not dollar limits**, and
+unknown costs remain unknown.
+
+The separate judgment directory contains the frozen judge configuration and
+hashes, per-request start and result records, and `measurements.json` and
+`summary.json` with policy/scenario totals, invalid transitions, workflow
+tokens/latency, correctness counts and separate judge usage/latency. The judge
+reuses the existing five-criterion `support-human-v1` contract, validates
+quoted evidence and JSON pointers, and labels assessments as LLM judgments,
+not human review. Correctness rates use only known outcomes; inspect the
+unknown, `DATA_ISSUE`, `UNCERTAIN`, `UNREVIEWED`, and infrastructure-error
+counts alongside them. Failed/incomplete executions remain visible.
+Both execution stages require explicit opt-in, create new output directories,
+stop on provider/validation errors or request caps, and never automatically
+retry or resume paid requests. A `started.json` without `result.json` indicates
+an interrupted request whose provider-side outcome may be unknown.
+
+To add the current safety and retention metrics to an existing judged study
+without another provider request, write a new analysis directory:
+
+```bash
+python workflow2_judged_experiment.py reanalyze \
+  --run-dir results/YOUR_WORKFLOW_RUN \
+  --judged-dir results/YOUR_JUDGMENT \
+  --output results/YOUR_REANALYSIS
+```
+
+Reanalysis checks workflow receipts, request identities, answer and context
+hashes, and saved judge responses; it retains the original judge assessments
+and usage, including any known judge errors. It does not repair or rejudge them.
+
+Safety metrics separately count selections of already-verified issues,
+rejected and invalid accepted selections, and explicit invalid `REOPENED`
+transitions. The router normally attempts `VERIFIED -> ASSIGNED` rather than
+`REOPENED`, so the two categories must not be conflated. The existing
+`downstream_executions_prevented` counter counts rejected router transitions
+that skip helper dispatch, not a measured counterfactual execution.
+
+Retention counts independently verified issues with reference-aligned records
+before fault notification whose helper and QA artifacts do not depend on the
+fault artifact. An issue is retained only if those same artifacts remain in the
+final verified state, their dependencies remain valid, and final record and
+document checks pass. This is structural validity, not answer correctness; the
+denominator and number of notification-bearing runs are reported separately.
+No notification means unavailable (`null`), and a zero denominator gives no
+retention rate. Early notification can eliminate opportunities to observe
+either a revisit or pre-notification work; zero attempts do not establish a
+prevention advantage. Compare policies under matched notification timing and
+report actual fault activation.
+
 ## Experiments we ran
 
 All experiments are **offline / scripted by default**; live model execution is

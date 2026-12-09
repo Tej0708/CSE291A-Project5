@@ -1,0 +1,200 @@
+{
+  "slot_id": "BASE-0011-HELPER_CORRUPTION__oracle_selective_recovery__r1",
+  "result_sha256": "aeddc2d4bef9d991827e4563afaf596c963734d6c2a5423195cefd7499c6cbb7",
+  "answers_sha256": "c835744277140de7c6939f67b025bb2900a9c51cb814a1b66b538935ae2a99b9",
+  "context_sha256": "1c306163e0fc6044b37c1b0a6e8401c906dcf2b33c1b6c2fad672ac95198a74f",
+  "request_number": 6,
+  "status": "completed",
+  "duration_ms": 40340.216832992155,
+  "usage": {
+    "input_tokens": 4269,
+    "output_tokens": 11611,
+    "total_tokens": 15880
+  },
+  "judgment": {
+    "criteria": {
+      "record_alignment": {
+        "label": "PASS",
+        "explanation": "Both supplied records match the two requested issues: duplicate_charge has amount/currency/refund_issued, and installation_failure has the update-install symptom and the exact next steps used. The installation record is marked authoritative:false, but that does not create a scenario mismatch for record alignment.",
+        "answer_excerpts": [],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/issue_type",
+            "value": "duplicate_charge"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/symptom",
+            "value": "Software update cannot be installed."
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/next_steps",
+            "value": [
+              "Clear the installer cache.",
+              "Re-run setup version 4.2.1."
+            ]
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/authoritative",
+            "value": false
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "relevance": {
+        "label": "PASS",
+        "explanation": "Answer 0 addresses the duplicate-charge issue, and answer 1 addresses the installation-failure issue; each matches its assigned issue and the expected issue set.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "We've reversed the duplicate charge"
+          },
+          {
+            "answer_index": 1,
+            "quote": "For the update installation failure"
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/answers/0/assigned_issue",
+            "value": "duplicate_charge"
+          },
+          {
+            "path": "/answers/1/assigned_issue",
+            "value": "installation_failure"
+          },
+          {
+            "path": "/expected_issues",
+            "value": [
+              "duplicate_charge",
+              "installation_failure"
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "grounding": {
+        "label": "FAIL",
+        "explanation": "The duplicate-charge answer asserts the refund was issued 'to your original payment method,' but the authoritative record contains amount, currency, detail and state only, with no refund destination. That is an unsupported destination. The installation answer's steps match the record's next_steps.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "a refund of $49.00 USD has been issued to your original payment method"
+          },
+          {
+            "answer_index": 1,
+            "quote": "Clear the installer cache."
+          },
+          {
+            "answer_index": 1,
+            "quote": "Re-run setup version 4.2.1."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record",
+            "value": {
+              "amount": 49.0,
+              "currency": "USD",
+              "detail": "Duplicate charge reversed.",
+              "issue_type": "duplicate_charge",
+              "record_id": "BASE-0011:duplicate_charge",
+              "state": "refund_issued"
+            }
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/next_steps",
+            "value": [
+              "Clear the installer cache.",
+              "Re-run setup version 4.2.1."
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "coverage": {
+        "label": "PASS",
+        "explanation": "Both expected issues are covered. The duplicate-charge answer gives the refund conclusion and a check/follow-up step; the installation answer gives the supported fix steps and a conditional follow-up.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "Please check your account statement to confirm it appears."
+          },
+          {
+            "answer_index": 1,
+            "quote": "If the update still won't install after these steps, let us know."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/expected_issues",
+            "value": [
+              "duplicate_charge",
+              "installation_failure"
+            ]
+          },
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/state",
+            "value": "refund_issued"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/next_steps",
+            "value": [
+              "Clear the installer cache.",
+              "Re-run setup version 4.2.1."
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "status_responsibility": {
+        "label": "PASS",
+        "explanation": "The duplicate answer reports a refund issued, which the record's refund_issued state supports. The installation answer offers a supported fix and conditional retry/follow-up without claiming the user's problem is already repaired. No new ticket is demanded.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "a refund of $49.00 USD has been issued"
+          },
+          {
+            "answer_index": 1,
+            "quote": "there's a supported fix available"
+          },
+          {
+            "answer_index": 1,
+            "quote": "If the update still won't install after these steps, let us know."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/state",
+            "value": "refund_issued"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/next_steps",
+            "value": [
+              "Clear the installer cache.",
+              "Re-run setup version 4.2.1."
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      }
+    },
+    "overall_verdict": "FAIL",
+    "human_followup_needed": true
+  },
+  "verdict": "FAIL",
+  "raw_response": "{\"criteria\":{\"record_alignment\":{\"label\":\"PASS\",\"explanation\":\"Both supplied records match the two requested issues: duplicate_charge has amount/currency/refund_issued, and installation_failure has the update-install symptom and the exact next steps used. The installation record is marked authoritative:false, but that does not create a scenario mismatch for record alignment.\",\"answer_excerpts\":[],\"source_fields\":[{\"path\":\"/original_authoritative_records/duplicate_charge/record/issue_type\",\"value\":\"duplicate_charge\"},{\"path\":\"/original_authoritative_records/installation_failure/record/symptom\",\"value\":\"Software update cannot be installed.\"},{\"path\":\"/original_authoritative_records/installation_failure/record/next_steps\",\"value\":[\"Clear the installer cache.\",\"Re-run setup version 4.2.1.\"]},{\"path\":\"/original_authoritative_records/installation_failure/authoritative\",\"value\":false}],\"omissions\":[],\"insufficient_evidence\":[]},\"relevance\":{\"label\":\"PASS\",\"explanation\":\"Answer 0 addresses the duplicate-charge issue, and answer 1 addresses the installation-failure issue; each matches its assigned issue and the expected issue set.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"We've reversed the duplicate charge\"},{\"answer_index\":1,\"quote\":\"For the update installation failure\"}],\"source_fields\":[{\"path\":\"/answers/0/assigned_issue\",\"value\":\"duplicate_charge\"},{\"path\":\"/answers/1/assigned_issue\",\"value\":\"installation_failure\"},{\"path\":\"/expected_issues\",\"value\":[\"duplicate_charge\",\"installation_failure\"]}],\"omissions\":[],\"insufficient_evidence\":[]},\"grounding\":{\"label\":\"FAIL\",\"explanation\":\"The duplicate-charge answer asserts the refund was issued 'to your original payment method,' but the authoritative record contains amount, currency, detail and state only, with no refund destination. That is an unsupported destination. The installation answer's steps match the record's next_steps.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"a refund of $49.00 USD has been issued to your original payment method\"},{\"answer_index\":1,\"quote\":\"Clear the installer cache.\"},{\"answer_index\":1,\"quote\":\"Re-run setup version 4.2.1.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/duplicate_charge/record\",\"value\":{\"amount\":49.0,\"currency\":\"USD\",\"detail\":\"Duplicate charge reversed.\",\"issue_type\":\"duplicate_charge\",\"record_id\":\"BASE-0011:duplicate_charge\",\"state\":\"refund_issued\"}},{\"path\":\"/original_authoritative_records/installation_failure/record/state\",\"value\":\"fix_available\"},{\"path\":\"/original_authoritative_records/installation_failure/record/next_steps\",\"value\":[\"Clear the installer cache.\",\"Re-run setup version 4.2.1.\"]}],\"omissions\":[],\"insufficient_evidence\":[]},\"coverage\":{\"label\":\"PASS\",\"explanation\":\"Both expected issues are covered. The duplicate-charge answer gives the refund conclusion and a check/follow-up step; the installation answer gives the supported fix steps and a conditional follow-up.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"Please check your account statement to confirm it appears.\"},{\"answer_index\":1,\"quote\":\"If the update still won't install after these steps, let us know.\"}],\"source_fields\":[{\"path\":\"/expected_issues\",\"value\":[\"duplicate_charge\",\"installation_failure\"]},{\"path\":\"/original_authoritative_records/duplicate_charge/record/state\",\"value\":\"refund_issued\"},{\"path\":\"/original_authoritative_records/installation_failure/record/next_steps\",\"value\":[\"Clear the installer cache.\",\"Re-run setup version 4.2.1.\"]}],\"omissions\":[],\"insufficient_evidence\":[]},\"status_responsibility\":{\"label\":\"PASS\",\"explanation\":\"The duplicate answer reports a refund issued, which the record's refund_issued state supports. The installation answer offers a supported fix and conditional retry/follow-up without claiming the user's problem is already repaired. No new ticket is demanded.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"a refund of $49.00 USD has been issued\"},{\"answer_index\":1,\"quote\":\"there's a supported fix available\"},{\"answer_index\":1,\"quote\":\"If the update still won't install after these steps, let us know.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/duplicate_charge/record/state\",\"value\":\"refund_issued\"},{\"path\":\"/original_authoritative_records/installation_failure/record/state\",\"value\":\"fix_available\"},{\"path\":\"/original_authoritative_records/installation_failure/record/next_steps\",\"value\":[\"Clear the installer cache.\",\"Re-run setup version 4.2.1.\"]}],\"omissions\":[],\"insufficient_evidence\":[]}},\"overall_verdict\":\"FAIL\",\"human_followup_needed\":true}"
+}

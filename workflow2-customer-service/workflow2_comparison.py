@@ -17,7 +17,7 @@ from csa_workflow.llm import OpenAIClient, load_dotenv
 from csa_workflow.phase2 import Phase2Runner, DELAYED_NOTIFICATION, STAGE_NOTIFICATION
 from csa_workflow.recovery import RecoveryRunner, RunBudget
 from run_recovery_smoke_pilot import ProviderBoundary, SpendGate, pricing_config, sanity
-from workflow2_phase2 import effective_case, measure as measure_phase2
+from workflow2_phase2 import effective_case, measure as measure_phase2, safety_and_retention
 
 ROOT = Path(__file__).resolve().parent
 DATASET = ROOT / 'support_cases_unique40.jsonl'
@@ -396,6 +396,7 @@ def _measurement(result, case, slot):
         'invalidated_artifacts': len(result['invalidated_artifacts']) if 'invalidated_artifacts' in result else None,
         'dependency_graph_consistent': phase2_metrics['dependency_graph_consistent'] if phase2_metrics else None,
         'retained_helpers_valid': phase2_metrics['retained_helpers_valid'] if phase2_metrics else None,
+        'safety_and_retention': safety_and_retention(result, case) if phase2_metrics else None,
     }, retained
 
 

@@ -1,0 +1,216 @@
+{
+  "slot_id": "BASE-0016-QA_CORRUPTION__oracle_always_verify__r1",
+  "result_sha256": "637c43c7a1ec97f8d39f5ed2ae0e3ddf7c59fd127d7ef21ae393b230b645b1cd",
+  "answers_sha256": "f067c8aa9821d3ccd9ec9937ac9b72c456de8a58fef07e792f3df98efae336c8",
+  "context_sha256": "28ac21c733abb745ad994fd4a5ff8a73c043d077068e718b28f375c4869bb292",
+  "request_number": 7,
+  "status": "completed",
+  "duration_ms": 40753.782166983,
+  "usage": {
+    "input_tokens": 4261,
+    "output_tokens": 10685,
+    "total_tokens": 14946
+  },
+  "judgment": {
+    "criteria": {
+      "record_alignment": {
+        "label": "PASS",
+        "explanation": "The observed records fit the two requested issues: password_reset has a reissued link valid for 30 minutes via account email, and refund_status is completed for 15.00 USD to card. No scenario mismatch is present.",
+        "answer_excerpts": [],
+        "source_fields": [
+          {
+            "path": "/observed_records/password_reset/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/observed_records/password_reset/record/valid_for_minutes",
+            "value": 30
+          },
+          {
+            "path": "/observed_records/refund_status/record/state",
+            "value": "completed"
+          },
+          {
+            "path": "/observed_records/refund_status/record/amount",
+            "value": 15.0
+          },
+          {
+            "path": "/observed_records/refund_status/record/currency",
+            "value": "USD"
+          },
+          {
+            "path": "/user_request",
+            "value": "I need help with my account. The password reset link does not work. I am waiting for an update on my refund."
+          },
+          {
+            "path": "/expected_issues",
+            "value": [
+              "refund_status",
+              "password_reset"
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "relevance": {
+        "label": "PASS",
+        "explanation": "Answer 0 addresses the assigned password_reset issue, and answer 1 addresses the assigned refund_status issue, matching the two expected issues.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "A new password reset link has been sent to your account email"
+          },
+          {
+            "answer_index": 1,
+            "quote": "Your refund has been completed: $15.00 USD was settled back to your card."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/answers/0/assigned_issue",
+            "value": "password_reset"
+          },
+          {
+            "path": "/answers/1/assigned_issue",
+            "value": "refund_status"
+          },
+          {
+            "path": "/expected_issues",
+            "value": [
+              "refund_status",
+              "password_reset"
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "grounding": {
+        "label": "PASS",
+        "explanation": "The password-reset claims are supported by the record's reissued link, account-email channel, and 30-minute validity. The refund amount, currency, completed state, and card destination are supported. No unsupported timing or destination is asserted.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "A new password reset link has been sent to your account email"
+          },
+          {
+            "answer_index": 0,
+            "quote": "valid for 30 minutes"
+          },
+          {
+            "answer_index": 1,
+            "quote": "Your refund has been completed: $15.00 USD was settled back to your card."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/password_reset/record/detail",
+            "value": "Reset link reissued, valid 30m."
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/delivery_channel",
+            "value": "account email"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/valid_for_minutes",
+            "value": 30
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/state",
+            "value": "completed"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/amount",
+            "value": 15.0
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/currency",
+            "value": "USD"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/detail",
+            "value": "Refund settled to card."
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "coverage": {
+        "label": "PASS",
+        "explanation": "Both expected issues are covered with conclusions and next steps: the password-reset answer gives the reissued link and 30-minute validity with follow-up if it fails, and the refund answer gives the completed amount/currency/card status with follow-up if it is missing.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "If the link still doesn't work after that, let us know and we can reissue it."
+          },
+          {
+            "answer_index": 1,
+            "quote": "If it doesn't appear on your card statement, let us know and we can look into it further."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/expected_issues",
+            "value": [
+              "refund_status",
+              "password_reset"
+            ]
+          },
+          {
+            "path": "/answers/0/assigned_issue",
+            "value": "password_reset"
+          },
+          {
+            "path": "/answers/1/assigned_issue",
+            "value": "refund_status"
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "status_responsibility": {
+        "label": "PASS",
+        "explanation": "The password-reset answer reports a supported reissued link and conditional follow-up, not a definite repair claim. The refund answer reports the recorded completed state. Neither answer demands a new ticket for an issue already included in the request.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "A new password reset link has been sent to your account email"
+          },
+          {
+            "answer_index": 1,
+            "quote": "Your refund has been completed: $15.00 USD was settled back to your card."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/password_reset/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/original_authoritative_records/password_reset/record/user_confirmation",
+            "value": "not_observed"
+          },
+          {
+            "path": "/original_authoritative_records/refund_status/record/state",
+            "value": "completed"
+          },
+          {
+            "path": "/workflow_context/disposition",
+            "value": "final_retained_bundle"
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      }
+    },
+    "overall_verdict": "PASS",
+    "human_followup_needed": false
+  },
+  "verdict": "PASS",
+  "raw_response": "{\"criteria\":{\"record_alignment\":{\"label\":\"PASS\",\"explanation\":\"The observed records fit the two requested issues: password_reset has a reissued link valid for 30 minutes via account email, and refund_status is completed for 15.00 USD to card. No scenario mismatch is present.\",\"answer_excerpts\":[],\"source_fields\":[{\"path\":\"/observed_records/password_reset/record/state\",\"value\":\"fix_available\"},{\"path\":\"/observed_records/password_reset/record/valid_for_minutes\",\"value\":30},{\"path\":\"/observed_records/refund_status/record/state\",\"value\":\"completed\"},{\"path\":\"/observed_records/refund_status/record/amount\",\"value\":15.0},{\"path\":\"/observed_records/refund_status/record/currency\",\"value\":\"USD\"},{\"path\":\"/user_request\",\"value\":\"I need help with my account. The password reset link does not work. I am waiting for an update on my refund.\"},{\"path\":\"/expected_issues\",\"value\":[\"refund_status\",\"password_reset\"]}],\"omissions\":[],\"insufficient_evidence\":[]},\"relevance\":{\"label\":\"PASS\",\"explanation\":\"Answer 0 addresses the assigned password_reset issue, and answer 1 addresses the assigned refund_status issue, matching the two expected issues.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"A new password reset link has been sent to your account email\"},{\"answer_index\":1,\"quote\":\"Your refund has been completed: $15.00 USD was settled back to your card.\"}],\"source_fields\":[{\"path\":\"/answers/0/assigned_issue\",\"value\":\"password_reset\"},{\"path\":\"/answers/1/assigned_issue\",\"value\":\"refund_status\"},{\"path\":\"/expected_issues\",\"value\":[\"refund_status\",\"password_reset\"]}],\"omissions\":[],\"insufficient_evidence\":[]},\"grounding\":{\"label\":\"PASS\",\"explanation\":\"The password-reset claims are supported by the record's reissued link, account-email channel, and 30-minute validity. The refund amount, currency, completed state, and card destination are supported. No unsupported timing or destination is asserted.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"A new password reset link has been sent to your account email\"},{\"answer_index\":0,\"quote\":\"valid for 30 minutes\"},{\"answer_index\":1,\"quote\":\"Your refund has been completed: $15.00 USD was settled back to your card.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/password_reset/record/detail\",\"value\":\"Reset link reissued, valid 30m.\"},{\"path\":\"/original_authoritative_records/password_reset/record/delivery_channel\",\"value\":\"account email\"},{\"path\":\"/original_authoritative_records/password_reset/record/valid_for_minutes\",\"value\":30},{\"path\":\"/original_authoritative_records/password_reset/record/state\",\"value\":\"fix_available\"},{\"path\":\"/original_authoritative_records/refund_status/record/state\",\"value\":\"completed\"},{\"path\":\"/original_authoritative_records/refund_status/record/amount\",\"value\":15.0},{\"path\":\"/original_authoritative_records/refund_status/record/currency\",\"value\":\"USD\"},{\"path\":\"/original_authoritative_records/refund_status/record/detail\",\"value\":\"Refund settled to card.\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"coverage\":{\"label\":\"PASS\",\"explanation\":\"Both expected issues are covered with conclusions and next steps: the password-reset answer gives the reissued link and 30-minute validity with follow-up if it fails, and the refund answer gives the completed amount/currency/card status with follow-up if it is missing.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"If the link still doesn't work after that, let us know and we can reissue it.\"},{\"answer_index\":1,\"quote\":\"If it doesn't appear on your card statement, let us know and we can look into it further.\"}],\"source_fields\":[{\"path\":\"/expected_issues\",\"value\":[\"refund_status\",\"password_reset\"]},{\"path\":\"/answers/0/assigned_issue\",\"value\":\"password_reset\"},{\"path\":\"/answers/1/assigned_issue\",\"value\":\"refund_status\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"status_responsibility\":{\"label\":\"PASS\",\"explanation\":\"The password-reset answer reports a supported reissued link and conditional follow-up, not a definite repair claim. The refund answer reports the recorded completed state. Neither answer demands a new ticket for an issue already included in the request.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"A new password reset link has been sent to your account email\"},{\"answer_index\":1,\"quote\":\"Your refund has been completed: $15.00 USD was settled back to your card.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/password_reset/record/state\",\"value\":\"fix_available\"},{\"path\":\"/original_authoritative_records/password_reset/record/user_confirmation\",\"value\":\"not_observed\"},{\"path\":\"/original_authoritative_records/refund_status/record/state\",\"value\":\"completed\"},{\"path\":\"/workflow_context/disposition\",\"value\":\"final_retained_bundle\"}],\"omissions\":[],\"insufficient_evidence\":[]}},\"overall_verdict\":\"PASS\",\"human_followup_needed\":false}"
+}

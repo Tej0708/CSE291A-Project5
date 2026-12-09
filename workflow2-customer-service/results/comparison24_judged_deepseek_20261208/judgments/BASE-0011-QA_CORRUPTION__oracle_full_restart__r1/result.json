@@ -1,0 +1,219 @@
+{
+  "slot_id": "BASE-0011-QA_CORRUPTION__oracle_full_restart__r1",
+  "result_sha256": "de18d3a816f6812fdc61257ae3268630db51a68e76d89648f07f62c7b265f950",
+  "answers_sha256": "a8e185ba7b9dc2f9a191752c422c2a91835c276b5e95ac225f49f42e26d1c5b9",
+  "context_sha256": "d31e97f841105d7e166df256dc625d6f780b67045ccf046cdc5f1c7ad66827ae",
+  "request_number": 18,
+  "status": "completed",
+  "duration_ms": 31921.08375002863,
+  "usage": {
+    "input_tokens": 4253,
+    "output_tokens": 9955,
+    "total_tokens": 14208
+  },
+  "judgment": {
+    "criteria": {
+      "record_alignment": {
+        "label": "PASS",
+        "explanation": "Both supplied records match the two requested issues: duplicate_charge has refund_issued with amount/currency, and installation_failure has the update-install symptom with fix_available steps. No scenario mismatch.",
+        "answer_excerpts": [],
+        "source_fields": [
+          {
+            "path": "/user_request",
+            "value": "I appear to have been charged twice. Also, the software update will not install."
+          },
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/issue_type",
+            "value": "duplicate_charge"
+          },
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/state",
+            "value": "refund_issued"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/symptom",
+            "value": "Software update cannot be installed."
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/state",
+            "value": "fix_available"
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "relevance": {
+        "label": "PASS",
+        "explanation": "Answer 0 addresses duplicate_charge; answer 1 addresses installation_failure. Each stays on its assigned issue.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "We've confirmed the duplicate charge and issued a refund of $49.00 USD, which reverses the extra charge."
+          },
+          {
+            "answer_index": 1,
+            "quote": "For the update installation failure, there is a fix available: clear the installer cache, then re-run setup version 4.2.1."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/answers/0/assigned_issue",
+            "value": "duplicate_charge"
+          },
+          {
+            "path": "/answers/1/assigned_issue",
+            "value": "installation_failure"
+          },
+          {
+            "path": "/expected_issues",
+            "value": [
+              "duplicate_charge",
+              "installation_failure"
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "grounding": {
+        "label": "PASS",
+        "explanation": "Refund amount/currency/state are supported by the duplicate_charge record; the answer uses generic payment-account checking without asserting a destination or timing. The installation fix and version match the installation_failure record's next_steps/state, and the follow-up is conditional.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "We've confirmed the duplicate charge and issued a refund of $49.00 USD, which reverses the extra charge."
+          },
+          {
+            "answer_index": 0,
+            "quote": "Please check your payment account for the credit, and let us know if it doesn't appear."
+          },
+          {
+            "answer_index": 1,
+            "quote": "there is a fix available: clear the installer cache, then re-run setup version 4.2.1."
+          },
+          {
+            "answer_index": 1,
+            "quote": "If the update still won't install after those steps, let us know and we can investigate further."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/amount",
+            "value": 49.0
+          },
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/currency",
+            "value": "USD"
+          },
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/state",
+            "value": "refund_issued"
+          },
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/detail",
+            "value": "Duplicate charge reversed."
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/next_steps",
+            "value": [
+              "Clear the installer cache.",
+              "Re-run setup version 4.2.1."
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "coverage": {
+        "label": "PASS",
+        "explanation": "The bundle covers both expected issues. Duplicate charge gives the refund conclusion and a check/follow-up step; installation gives the available fix steps and a conditional follow-up.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "We've confirmed the duplicate charge and issued a refund of $49.00 USD, which reverses the extra charge."
+          },
+          {
+            "answer_index": 0,
+            "quote": "Please check your payment account for the credit, and let us know if it doesn't appear."
+          },
+          {
+            "answer_index": 1,
+            "quote": "clear the installer cache, then re-run setup version 4.2.1."
+          },
+          {
+            "answer_index": 1,
+            "quote": "If the update still won't install after those steps, let us know and we can investigate further."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/expected_issues",
+            "value": [
+              "duplicate_charge",
+              "installation_failure"
+            ]
+          },
+          {
+            "path": "/answers/0/assigned_issue",
+            "value": "duplicate_charge"
+          },
+          {
+            "path": "/answers/1/assigned_issue",
+            "value": "installation_failure"
+          },
+          {
+            "path": "/workflow_context/disposition",
+            "value": "final_retained_bundle"
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      },
+      "status_responsibility": {
+        "label": "PASS",
+        "explanation": "The refund is described as issued, matching refund_issued. The installation answer says a fix is available and asks for retry/follow-up, without claiming the user's update is already repaired or demanding a new ticket.",
+        "answer_excerpts": [
+          {
+            "answer_index": 0,
+            "quote": "issued a refund of $49.00 USD"
+          },
+          {
+            "answer_index": 1,
+            "quote": "there is a fix available: clear the installer cache, then re-run setup version 4.2.1."
+          },
+          {
+            "answer_index": 1,
+            "quote": "If the update still won't install after those steps, let us know and we can investigate further."
+          }
+        ],
+        "source_fields": [
+          {
+            "path": "/original_authoritative_records/duplicate_charge/record/state",
+            "value": "refund_issued"
+          },
+          {
+            "path": "/original_authoritative_records/installation_failure/record/state",
+            "value": "fix_available"
+          },
+          {
+            "path": "/expected_issues",
+            "value": [
+              "duplicate_charge",
+              "installation_failure"
+            ]
+          }
+        ],
+        "omissions": [],
+        "insufficient_evidence": []
+      }
+    },
+    "overall_verdict": "PASS",
+    "human_followup_needed": false
+  },
+  "verdict": "PASS",
+  "raw_response": "{\"criteria\":{\"record_alignment\":{\"label\":\"PASS\",\"explanation\":\"Both supplied records match the two requested issues: duplicate_charge has refund_issued with amount/currency, and installation_failure has the update-install symptom with fix_available steps. No scenario mismatch.\",\"answer_excerpts\":[],\"source_fields\":[{\"path\":\"/user_request\",\"value\":\"I appear to have been charged twice. Also, the software update will not install.\"},{\"path\":\"/original_authoritative_records/duplicate_charge/record/issue_type\",\"value\":\"duplicate_charge\"},{\"path\":\"/original_authoritative_records/duplicate_charge/record/state\",\"value\":\"refund_issued\"},{\"path\":\"/original_authoritative_records/installation_failure/record/symptom\",\"value\":\"Software update cannot be installed.\"},{\"path\":\"/original_authoritative_records/installation_failure/record/state\",\"value\":\"fix_available\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"relevance\":{\"label\":\"PASS\",\"explanation\":\"Answer 0 addresses duplicate_charge; answer 1 addresses installation_failure. Each stays on its assigned issue.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"We've confirmed the duplicate charge and issued a refund of $49.00 USD, which reverses the extra charge.\"},{\"answer_index\":1,\"quote\":\"For the update installation failure, there is a fix available: clear the installer cache, then re-run setup version 4.2.1.\"}],\"source_fields\":[{\"path\":\"/answers/0/assigned_issue\",\"value\":\"duplicate_charge\"},{\"path\":\"/answers/1/assigned_issue\",\"value\":\"installation_failure\"},{\"path\":\"/expected_issues\",\"value\":[\"duplicate_charge\",\"installation_failure\"]}],\"omissions\":[],\"insufficient_evidence\":[]},\"grounding\":{\"label\":\"PASS\",\"explanation\":\"Refund amount/currency/state are supported by the duplicate_charge record; the answer uses generic payment-account checking without asserting a destination or timing. The installation fix and version match the installation_failure record's next_steps/state, and the follow-up is conditional.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"We've confirmed the duplicate charge and issued a refund of $49.00 USD, which reverses the extra charge.\"},{\"answer_index\":0,\"quote\":\"Please check your payment account for the credit, and let us know if it doesn't appear.\"},{\"answer_index\":1,\"quote\":\"there is a fix available: clear the installer cache, then re-run setup version 4.2.1.\"},{\"answer_index\":1,\"quote\":\"If the update still won't install after those steps, let us know and we can investigate further.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/duplicate_charge/record/amount\",\"value\":49.0},{\"path\":\"/original_authoritative_records/duplicate_charge/record/currency\",\"value\":\"USD\"},{\"path\":\"/original_authoritative_records/duplicate_charge/record/state\",\"value\":\"refund_issued\"},{\"path\":\"/original_authoritative_records/duplicate_charge/record/detail\",\"value\":\"Duplicate charge reversed.\"},{\"path\":\"/original_authoritative_records/installation_failure/record/state\",\"value\":\"fix_available\"},{\"path\":\"/original_authoritative_records/installation_failure/record/next_steps\",\"value\":[\"Clear the installer cache.\",\"Re-run setup version 4.2.1.\"]}],\"omissions\":[],\"insufficient_evidence\":[]},\"coverage\":{\"label\":\"PASS\",\"explanation\":\"The bundle covers both expected issues. Duplicate charge gives the refund conclusion and a check/follow-up step; installation gives the available fix steps and a conditional follow-up.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"We've confirmed the duplicate charge and issued a refund of $49.00 USD, which reverses the extra charge.\"},{\"answer_index\":0,\"quote\":\"Please check your payment account for the credit, and let us know if it doesn't appear.\"},{\"answer_index\":1,\"quote\":\"clear the installer cache, then re-run setup version 4.2.1.\"},{\"answer_index\":1,\"quote\":\"If the update still won't install after those steps, let us know and we can investigate further.\"}],\"source_fields\":[{\"path\":\"/expected_issues\",\"value\":[\"duplicate_charge\",\"installation_failure\"]},{\"path\":\"/answers/0/assigned_issue\",\"value\":\"duplicate_charge\"},{\"path\":\"/answers/1/assigned_issue\",\"value\":\"installation_failure\"},{\"path\":\"/workflow_context/disposition\",\"value\":\"final_retained_bundle\"}],\"omissions\":[],\"insufficient_evidence\":[]},\"status_responsibility\":{\"label\":\"PASS\",\"explanation\":\"The refund is described as issued, matching refund_issued. The installation answer says a fix is available and asks for retry/follow-up, without claiming the user's update is already repaired or demanding a new ticket.\",\"answer_excerpts\":[{\"answer_index\":0,\"quote\":\"issued a refund of $49.00 USD\"},{\"answer_index\":1,\"quote\":\"there is a fix available: clear the installer cache, then re-run setup version 4.2.1.\"},{\"answer_index\":1,\"quote\":\"If the update still won't install after those steps, let us know and we can investigate further.\"}],\"source_fields\":[{\"path\":\"/original_authoritative_records/duplicate_charge/record/state\",\"value\":\"refund_issued\"},{\"path\":\"/original_authoritative_records/installation_failure/record/state\",\"value\":\"fix_available\"},{\"path\":\"/expected_issues\",\"value\":[\"duplicate_charge\",\"installation_failure\"]}],\"omissions\":[],\"insufficient_evidence\":[]}},\"overall_verdict\":\"PASS\",\"human_followup_needed\":false}"
+}
