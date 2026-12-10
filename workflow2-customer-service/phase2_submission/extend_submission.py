@@ -4,7 +4,7 @@ import json, csv, collections, hashlib
 
 HERE = Path(__file__).resolve().parent
 PACKAGE_ROOT = Path(__file__).resolve().parent
-SOURCE = PACKAGE_ROOT.parent if (PACKAGE_ROOT.parent / 'workflow2_comparison.py').is_file() else Path('/Users/yanghede/Downloads/CSE291A-Project5-phase2-comparison18/workflow2-customer-service')
+SOURCE = PACKAGE_ROOT.parent
 RUN = SOURCE / 'results/comparison18_live_20261205_162120'
 manifest = json.loads((RUN/'manifest.json').read_text())
 results = {s['slot_id']: json.loads((RUN/s['slot_id']/'result.json').read_text()) for s in manifest['run_order']}
