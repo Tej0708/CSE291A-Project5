@@ -12,7 +12,7 @@ import sys
 from datetime import datetime, timezone
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
-SOURCE = PACKAGE_ROOT.parent if (PACKAGE_ROOT.parent / 'workflow2_comparison.py').is_file() else Path('/Users/yanghede/Downloads/CSE291A-Project5-phase2-comparison18/workflow2-customer-service')
+SOURCE = PACKAGE_ROOT.parent
 RUN = SOURCE / 'results/comparison18_live_20261205_162120'
 HERE = Path(__file__).resolve().parent
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / 'evaluation_v1'
