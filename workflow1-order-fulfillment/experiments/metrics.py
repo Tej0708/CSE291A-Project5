@@ -46,7 +46,7 @@ def _sum_latency(records):
     return round(sum(values), 3)
 
 
-def _timing(records):
+def _timing(records, *, include_final_validation=False):
     first = datetime.fromisoformat(records[0]['timestamp'])
     offsets = [row.get('elapsed_ms') if row.get('elapsed_ms') is not None else
                (datetime.fromisoformat(row['timestamp']) - first).total_seconds() * 1000 for row in records]
@@ -56,7 +56,19 @@ def _timing(records):
     for record, offset in zip(records, offsets):
         kind = record['event_type']
         key = (kind.split('_')[0], record['stage'])
-        if kind in ('stage_retry', 'tool_retry'):
+        if kind == 'recovery_started':
+            if ('recovery', None) in pending:
+                raise ValueError('Overlapping selective recovery intervals')
+            pending[('recovery', None)] = offset
+        elif kind == 'recovery_finished':
+            if ('recovery', None) not in pending:
+                raise ValueError('Recovery completion without start')
+            # The replay interval ends before finish() independently checks
+            # artifacts and state. Trial-level oracle recovery includes that
+            # validation, just as the full-restart second-attempt timer does.
+            end = offsets[-1] if include_final_validation else offset
+            spans.append((pending.pop(('recovery', None)), end))
+        elif kind in ('stage_retry', 'tool_retry'):
             pending.setdefault(key, offset)
         elif kind in ('stage_repaired', 'tool_repaired') and key in pending:
             spans.append((pending.pop(key), offset))

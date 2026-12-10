@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 
 from core.config import load_settings
+from core.execution_modes import MODES
 from experiments.run_clean import run_clean_workflow
 from experiments.records import experiment_directory
 from workflows.registry import list_workflow_names
@@ -35,7 +36,7 @@ def parse_args() -> argparse.Namespace:
         default=1,
         help="Number of repetitions per selected task (default: 1).",
     )
-    parser.add_argument("--mode", choices=("unprotected", "full_restart", "always_verify"),
+    parser.add_argument("--mode", choices=MODES,
                         default="unprotected")
     parser.add_argument("--output-dir", help="New directory for manifest, traces, and results.")
     return parser.parse_args()

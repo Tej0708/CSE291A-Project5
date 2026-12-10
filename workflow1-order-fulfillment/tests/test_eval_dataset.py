@@ -1,6 +1,5 @@
 import json
 from collections import Counter
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,15 +31,17 @@ def test_eval_clean_cases(mode, tmp_path):
         assert result.task_check.passed, (case, result.task_check.errors)
 
 
-def test_eval_matrix(tmp_path, monkeypatch):
-    # Actual delays are covered elsewhere; keep this harness test fast.
-    from experiments import run_live_fault_recovery as runner
-    real_trial = runner.trial
-    def fast_trial(*args, fault=None, **kwargs):
-        return real_trial(*args, fault=replace(fault, timeout_ms=0) if fault else None, **kwargs)
-    monkeypatch.setattr(runner, 'trial', fast_trial)
+def test_eval_matrix(tmp_path):
+    # Keep the original baseline dataset smoke test; freeze zero-delay copies
+    # before scheduling rather than changing the fault after the manifest.
+    specs = json.loads(FAULTS.read_text())
+    for spec in specs:
+        spec['timeout_ms'] = 0
+    faults = tmp_path / 'zero_delay_faults.json'
+    faults.write_text(json.dumps(specs))
     out = tmp_path / 'matrix'
-    assert main(['--scripted', '--dataset', str(EVAL), '--faults-file', str(FAULTS),
+    assert main(['--scripted', '--dataset', str(EVAL), '--faults-file', str(faults),
+                 '--mode', 'unprotected', '--mode', 'full_restart', '--mode', 'always_verify',
                  '--output-dir', str(out)]) == 0
     summary = json.loads((out / 'summary.json').read_text())
     assert summary['attempted_slots'] == 60
